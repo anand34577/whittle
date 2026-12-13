@@ -1,7 +1,7 @@
 /** Left panel: what's in the design (parameters, origin, bodies, sketches). */
 import { useState } from "react";
 import { type DatumKind, activeEnd, datumKind, documentEvaluator, featureInputs, formatQuantity, isSketchConsumed } from "@whittle/core";
-import { createSketchOn, handlePick, saveNamedView, showNamedView } from "../state/actions";
+import { createSketchOn, handlePick, pickSketchPlane, saveNamedView, showNamedView } from "../state/actions";
 import { editFeature, mutate, useApp } from "../state/store";
 import { renameBody, renameStep } from "../state/steps";
 import { DATUM_ICONS, Icon } from "./icons";
@@ -136,6 +136,11 @@ export function Browser() {
                       <Icon name={DATUM_ICONS[kind]} size={16} />
                       <span className={`tree__name ${visible && categoryVisible ? "" : "is-muted"}`}>{f.name}</span>
                     </button>
+                    {(kind === "plane" || kind === "csys") && mode.kind === "model" && !sessionId && (
+                      <button className="tree__action tree__sketch" title={kind === "csys" ? "Sketch on one of its principal planes" : "Start a sketch on this plane"} aria-label={`Sketch on ${f.name}`} onClick={() => pickSketchPlane({ kind: "datum", id: f.id, datumKind: kind })}>
+                        Sketch
+                      </button>
+                    )}
                     <button className="tree__eye" title="Edit" aria-label={`Edit ${f.name}`} onClick={() => editFeature(f.id)}>
                       <Icon name="edit" size={15} />
                     </button>

@@ -587,6 +587,14 @@ button.docname__state:hover {
 .tree__action {
   font-size: var(--fs-xs);
 }
+.tree__sketch {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+}
+.tree__sketch:hover {
+  color: var(--text-1);
+}
 .tree__row:hover .tree__eye,
 .tree__row:hover .tree__action,
 .tree__row:focus-within .tree__eye,

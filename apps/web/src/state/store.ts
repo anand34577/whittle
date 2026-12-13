@@ -494,6 +494,8 @@ export function deleteFeature(id: Id) {
     delete d.bodies[id];
     // A folder doesn't keep pointing at the deleted step (audit W-5).
     for (const folder of d.folders ?? []) folder.features = folder.features.filter((x) => x !== id);
+    // Nor does the hide/show setting of a deleted datum linger in the file.
+    if (d.datumVisibility?.items) delete d.datumVisibility.items[id];
     if (d.rollback !== null && i < d.rollback) d.rollback--;
   });
   set({ selection: [] });

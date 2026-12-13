@@ -686,7 +686,7 @@ export function ViewportView() {
       onDoubleClick: (p) => {
         const { doc, session } = useApp.getState();
         const edited = findFeature(doc, session?.featureId);
-        if (edited?.type === "construct" || edited?.type === "cplane") return;
+        if (edited?.type === "construct" || edited?.type === "cplane" || edited?.type === "csys") return;
         if (p?.kind === "sketch" || p?.kind === "region") editFeature(p.sketchId);
         else if (p?.kind === "datum" && useApp.getState().mode.kind === "model") editFeature(p.id);
         else if (p && (p.kind === "face" || p.kind === "edge" || p.kind === "body")) editFeature(p.bodyId);
