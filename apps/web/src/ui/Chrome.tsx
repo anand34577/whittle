@@ -1,6 +1,6 @@
 /** Title bar, toolbar, status bar and toasts: the quiet frame around the viewport. */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { COMMANDS, CONSTRAINT_COMMANDS, type Command, commandById, isAvailable, whyUnavailable } from "../state/commands";
+import { COMMANDS, type Command, commandById, isAvailable, whyUnavailable } from "../state/commands";
 import { aiAvailable } from "../state/platform";
 import { hintFor } from "../state/hints";
 import { problemsOf } from "../state/problems";
@@ -592,7 +592,8 @@ function ProblemsButton() {
   // Worked out again only when the design, its build or the open step change, not on every hover (audit UI-1).
   const list = useMemo(() => problemsOf({ doc: state.doc, regen: state.regen, session: state.session }), [state.doc, state.regen, state.session]);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const [open, setOpen] = useState(false);
+  const open = useApp((s) => s.problemsOpen);
+  const setOpen = (v: boolean) => useApp.setState({ problemsOpen: v });
   const count = (sev: string) => list.filter((p) => p.severity === sev).length;
   const [errors, warnings, infos] = [count("error"), count("warning"), count("info")];
   const glow = (id?: string) => {
@@ -604,7 +605,7 @@ function ProblemsButton() {
       <button
         ref={setAnchor}
         className={`problems-btn ${errors ? "has-errors" : warnings ? "has-warnings" : ""}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setOpen(!open)}
         title={list.length ? "Problems and things left to finish" : "No problems found"}
         aria-label={`Problems: ${errors} errors, ${warnings} warnings, ${infos} notes`}
         aria-expanded={open}

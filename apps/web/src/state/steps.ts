@@ -21,6 +21,10 @@ function targets(): Id[] {
 
 let copied: Feature[] = [];
 
+export function forgetCopiedSteps() {
+  copied = [];
+}
+
 export function copySteps() {
   const ids = targets();
   const doc = useApp.getState().doc;

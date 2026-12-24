@@ -1394,10 +1394,24 @@ function taperedExtrude(drawing: Drawing, frame: SketchFrame, dist: number, angl
   let out: Shape3D | null = null;
   a.forEach((r, i) => {
     let solid = loftWires([r.outer, outs[i]!.outer]);
-    r.inner.forEach((w, j) => (solid = solid.cut(loftWires([w, holes[i]!.inner[j]!]))));
+    solid = hollowOut(solid, r.inner.map((w, j) => loftWires([w, holes[i]!.inner[j]!])), "The holes couldn't be tapered cleanly. Use a smaller angle.");
     out = out ? out.fuse(solid) : solid;
   });
   return out!;
+}
+
+/**
+ * Takes the inside out of an outer solid. The inside lies wholly within the outside, so the volume left is known in
+ * advance: a boolean that lost or kept a piece (it can, without an error and with a shape the checker accepts) is refused.
+ */
+export function hollowOut(outer: Shape3D, inside: Shape3D[], message: string): Shape3D {
+  let out = outer;
+  for (const s of inside) {
+    const want = safeVolume(out) - safeVolume(s);
+    out = out.cut(s);
+    if (Math.abs(safeVolume(out) - want) > 0.005 * Math.max(Math.abs(want), 1e-9)) throw new FeatureError(message);
+  }
+  return out;
 }
 
 /** Every open line in a path sketch (a branching pipe follows them all); a lone outline counts as one path. */
@@ -1433,7 +1447,7 @@ function pipeTool(f: SweepFeature, sketches: Map<Id, SketchBuilt>, ev: Evaluator
   };
   try {
     let out = solid(size);
-    if (wall > 0) out = out.cut(solid(size - 2 * wall));
+    if (wall > 0) out = hollowOut(out, [solid(size - 2 * wall)], "The inside of the pipe couldn't be hollowed cleanly. Use a gentler path or a different wall.");
     if (!(measureShapeVolumeProperties(out).volume > 1e-9)) throw new Error("empty");
     return clean(out);
   } catch (e) {
@@ -1463,7 +1477,9 @@ function sweepTool(f: SweepFeature, sketches: Map<Id, SketchBuilt>, ev: Evaluato
   const path = sketches.get(f.path);
   if (!prof || !(path?.source || path?.wire)) throw new FeatureError("The profile or path sketch is missing. Re-pick them.");
   if (prof.error || (!prof.drawing && !f.surface)) throw new FeatureError("The profile needs a closed shape.");
-  const config = { frenet: f.orientation === "frenet", transitionMode: "round" as const };
+  // A sketch path is flat. Following its curvature (Frenet) flips the profile wherever the path straightens or bends the
+  // other way, and OpenCascade returns that twisted solid as valid, so only 3D curves can use it.
+  const config = { frenet: f.orientation === "frenet" && !!path.wire, transitionMode: "round" as const };
   if (f.surface) {
     try {
       const route = () => path.wire ?? sketchPath(path.source!, path.frame, ev);
@@ -1479,7 +1495,7 @@ function sweepTool(f: SweepFeature, sketches: Map<Id, SketchBuilt>, ev: Evaluato
     for (const r of regions(prof.drawing!.clone().sketchOnPlane(planeFromFrame(prof.frame)) as unknown as AnySketch)) {
       const route = () => path.wire ?? sketchPath(path.source!, path.frame, ev);
       let solid = genericSweep(r.outer, route(), config) as Shape3D;
-      for (const w of r.inner) solid = solid.cut(genericSweep(w, route(), config) as Shape3D);
+      solid = hollowOut(solid, r.inner.map((w) => genericSweep(w, route(), config) as Shape3D), "The holes couldn't be swept cleanly along this path. Make its bends gentler, or use Pipe for a round or square tube.");
       out = out ? out.fuse(solid) : solid;
     }
     if (!out || !(measureShapeVolumeProperties(out).volume > 1e-9)) throw new Error("empty");
@@ -1793,7 +1809,6 @@ function profileFill(drawing: Drawing, frame: SketchFrame): Float32Array | undef
   }
 }
 
-const fmt = (v: number) => String(Math.round(v * 100) / 100);
 /** The length unit of the design being built: messages and one-click fixes use it (audit C-9). */
 let unitName: LengthUnit = "mm";
 const lenText = (mm: number) => `${lengthText(mm, unitName, 2)} ${unitName}`;

@@ -16,7 +16,6 @@ import {
   deleteEntity,
   editFeature,
   findFeature,
-  finishSketch,
   mutate,
   setPrefs,
   sketchMutate,
@@ -684,7 +683,6 @@ function Inspector() {
   const unit = doc.units;
   const L = (v: number) => formatQuantity(v, "length", unit);
   const densityOf = (id?: string) => (MATERIALS.find((m) => m.id === (id ?? mat)) ?? MATERIALS.find((m) => m.id === mat)!).density;
-  const density = densityOf();
   const p = selection[0];
   const engineering = useApp((s) => s.prefs.profile === "engineer" || s.prefs.profile === "designer");
   const [moreStats, setMoreStats] = useState(false);

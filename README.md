@@ -22,7 +22,7 @@ fillets and real threads, not approximate meshes. On top of it is an interface b
 the next step is always on screen, every number accepts a formula, and when something can't be built, Whittle says
 why and suggests a fix.
 
-> **Status: 0.18, preview.** Part modelling, sketch constraints, joints between bodies and a one-sheet 2D drawing
+> **Status: preview.** Part modelling, sketch constraints, joints between bodies and a one-sheet 2D drawing
 > work end to end. Full assemblies (mates, bills of materials), sheet metal and CAM are planned.
 
 <p align="center">
@@ -107,7 +107,7 @@ Eight real, editable designs open from the start screen. Change one number and t
 - **Precise when it matters.** Type exact sizes while you draw, constrain sketches, drive everything from named parameters and formulas such as `width / 2 + 3 mm`. Change one number and the whole part follows.
 - **Live, visual feedback.** Every feature previews as you edit it: blue for a new body, green where it adds material, red where it cuts. Drag the on-canvas arrows or type a value; the model updates as you go.
 - **On any screen.** The side panels collapse on a laptop and slide over the model on a tablet or phone; one finger orbits, two pinch and pan, and an installed web app opens `.whittle` files from your file manager.
-- **Nothing is lost.** Unlimited undo, autosave, crash recovery and a version history with restore, on every platform.
+- **Nothing is lost.** Undo for your last 500 steps, autosave, crash recovery and a version history with restore, on every platform.
 - **Yours to keep.** Free and open source under MPL-2.0. No account, no telemetry, works fully offline (the web app too, once opened). The desktop app checks once a day for a new version; switch that off in Settings.
 
 ## Install
@@ -180,7 +180,7 @@ Step-by-step guides, configuration, single sign-on and troubleshooting are in th
 Import STEP and STL models, and SVG or DXF into sketches. Save a high-resolution image of any view.
 
 **Make it yours**
-- Six themes plus *match system*, seven accent colors, density, interface size and reduced motion.
+- Eight themes plus *match system*, seven accent colors, density, interface size and reduced motion.
 - Matte, satin, metal and clear finishes for every body.
 - Mouse layouts for the common CAD conventions, and two keyboard layouts.
 

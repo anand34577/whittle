@@ -61,7 +61,10 @@ export function ExprInput({ label, value, kind, onChange, hint, autoFocus, min, 
     return null;
   };
   const error = problem(text);
-  const showResult = result.ok && !error && !isPlainNumber;
+  // A count is a whole number: say when a value was rounded to one, instead of quietly building another number.
+  const raw = kind === "count" ? ev.eval(text, "number") : null;
+  const rounded = raw?.ok && result.ok && Math.abs(raw.value - result.value) > 1e-9 ? trim(raw.value, 3) : null;
+  const showResult = result.ok && !error && (!isPlainNumber || rounded !== null);
 
   const commit = (t: string, live = false) => {
     if (!problem(t)) onChange(t, live);
@@ -188,7 +191,7 @@ export function ExprInput({ label, value, kind, onChange, hint, autoFocus, min, 
         />
         {unitLabel && <span className="field__unit">{unitLabel}</span>}
       </div>
-      {showResult && <div className="field__result mono">= {formatQuantity(result.value, kind, unit)}</div>}
+      {showResult && <div className="field__result mono">= {formatQuantity(result.value, kind, unit)}{rounded !== null && ` (rounded from ${rounded})`}</div>}
       {error && <div className="field__error" role="alert">{error}</div>}
       {hint && !error && !showResult && <div className="field__hint">{hint}</div>}
     </div>

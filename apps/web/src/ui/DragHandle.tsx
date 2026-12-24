@@ -341,7 +341,6 @@ export function DragHandles({
     const fit = Number(fixInUnits(st.fix.value, units));
     if (fit > 0) learnedMax.set(edgeKey(feature), fit);
     // Pulled past the limit: land on the largest size that works instead of leaving the step broken.
-    const fix = st.fix;
     if (fit > 0 && dragging.id === feature.id && performance.now() < dragging.until && !fixed.has(st)) {
       fixed.add(st);
       queueMicrotask(() => void updateFeature(feature.id, "Drag " + feature.name, (d) => void ((d.type === "fillet" && (d.radius = String(fit))) || (d.type === "chamfer" && (d.distance = String(fit)))), "drag" + feature.id));

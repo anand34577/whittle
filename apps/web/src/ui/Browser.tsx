@@ -1,10 +1,11 @@
 /** Left panel: what's in the design (parameters, origin, bodies, sketches). */
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { activeEnd, documentEvaluator, formatQuantity, isSketchConsumed } from "@whittle/core";
 import { createSketchOn, saveNamedView, showNamedView } from "../state/actions";
 import { editFeature, mutate, useApp } from "../state/store";
 import { renameBody, renameStep } from "../state/steps";
 import { Icon } from "./icons";
+import { BodyParts } from "./BodyParts";
 import { DeferredInput } from "./DeferredInput";
 
 function Section({ title, count, children, defaultOpen = true, forceOpen = false }: { title: string; count?: number; children: React.ReactNode; defaultOpen?: boolean; forceOpen?: boolean }) {
@@ -25,6 +26,8 @@ function Section({ title, count, children, defaultOpen = true, forceOpen = false
 export function Browser() {
   const doc = useApp((s) => s.doc);
   const [editing, setEditing] = useState<string | null>(null);
+  /** The body whose faces and edges are listed. */
+  const [parts, setParts] = useState<string | null>(null);
   const regen = useApp((s) => s.regen);
   const selection = useApp((s) => s.selection);
   const mode = useApp((s) => s.mode);
@@ -142,11 +145,15 @@ export function Browser() {
             const meta = doc.bodies[b.id];
             const visible = meta?.visible !== false;
             return (
-              <div key={b.id} className={`tree__row ${isSel((p) => (p.kind === "body" || p.kind === "face" || p.kind === "edge") && p.bodyId === b.id) ? "is-selected" : ""}`}>
+              <Fragment key={b.id}>
+              <div className={`tree__row ${isSel((p) => (p.kind === "body" || p.kind === "face" || p.kind === "edge") && p.bodyId === b.id) ? "is-selected" : ""}`}>
                 <button className="tree__main" onClick={() => useApp.setState({ selection: [{ kind: "body", bodyId: b.id }] })} onDoubleClick={() => editFeature(b.id)} onKeyDown={(e) => e.key === "F2" && (e.preventDefault(), void renameBody(b.id))} title="Double-click to edit its step · F2 to rename">
                   <span className="tree__swatch" style={{ background: meta?.color ?? "#ccc" }} />
                   <span className={`tree__name ${visible ? "" : "is-muted"}`}>{meta?.name ?? "Body"}</span>
                   {(meta?.component || meta?.grounded) && <span className="tree__action">{[meta?.component, meta?.grounded ? "grounded" : ""].filter(Boolean).join(" · ")}</span>}
+                </button>
+                <button className="tree__eye" aria-label={`Faces and edges of ${meta?.name ?? "Body"}`} title="Faces and edges" aria-expanded={parts === b.id} onClick={() => setParts(parts === b.id ? null : b.id)}>
+                  <Icon name={parts === b.id ? "chevronDown" : "chevronRight"} size={14} />
                 </button>
                 <button
                   className="tree__eye"
@@ -162,6 +169,8 @@ export function Browser() {
                   <Icon name={visible ? "eye" : "eyeOff"} size={16} />
                 </button>
               </div>
+              {parts === b.id && <BodyParts body={b} />}
+              </Fragment>
             );
           })}
         </Section>

@@ -4,16 +4,33 @@ import { Icon } from "./icons";
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Tab stays inside the dialog instead of walking into the page behind it. */
+export function trapTab(e: React.KeyboardEvent, box: HTMLElement | null) {
+  if (e.key !== "Tab" || !box) return;
+  const items = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+  const [first, last] = [items[0], items[items.length - 1]];
+  if (!first || !last) return;
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === box)) (e.preventDefault(), last.focus());
+  else if (!e.shiftKey && document.activeElement === last) (e.preventDefault(), first.focus());
+}
+
+/** On close, focus goes back to where it was before the dialog opened (audit UI-2). */
+export function useFocusReturn() {
+  const before = useRef<Element | null>(null);
+  // Read while rendering: a field with autoFocus takes the focus before any effect runs.
+  before.current ??= document.activeElement;
+  useEffect(() => () => {
+    const el = before.current;
+    if (el instanceof HTMLElement && document.contains(el)) el.focus();
+  }, []);
+}
+
 export function Modal({ title, children, wide, onClose }: { title: string; children: React.ReactNode; wide?: boolean; onClose?: () => void }) {
   const close = onClose ?? (() => useApp.setState({ panel: null }));
   const box = useRef<HTMLDivElement>(null);
-  // Focus moves into the dialog and comes back to where it was when it closes (audit UI-2).
+  useFocusReturn();
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
     if (box.current && !box.current.contains(document.activeElement)) box.current.focus();
-    return () => {
-      if (before && document.contains(before)) before.focus();
-    };
   }, []);
   return (
     <div className="scrim" onMouseDown={close}>
@@ -27,15 +44,7 @@ export function Modal({ title, children, wide, onClose }: { title: string; child
         onMouseDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
           if (e.key === "Escape") close();
-          // Tab stays inside the dialog instead of walking into the page behind it.
-          if (e.key === "Tab" && box.current) {
-            const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
-            const [first, last] = [items[0], items[items.length - 1]];
-            if (first && last) {
-              if (e.shiftKey && (document.activeElement === first || document.activeElement === box.current)) (e.preventDefault(), last.focus());
-              else if (!e.shiftKey && document.activeElement === last) (e.preventDefault(), first.focus());
-            }
-          }
+          trapTab(e, box.current);
           e.stopPropagation();
         }}
       >

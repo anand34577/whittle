@@ -1219,6 +1219,10 @@ export function autoConstrainSketch() {
 
 let clip: { from: Id; geometry: GeometryClip | null; entity: SketchEntity | null; pastes: number } | null = null;
 
+export function forgetSketchClip() {
+  clip = null;
+}
+
 export function copySketchSelection(cut = false) {
   const o = openSketch();
   if (!o) return;

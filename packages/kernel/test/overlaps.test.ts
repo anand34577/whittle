@@ -279,9 +279,9 @@ describe("overlapping sketch geometry", () => {
       addLine(sk, [-1, i], [31, i]);
     }
     extrude(doc, sk, "1");
-    const t = performance.now();
+    const t = process.cpuUsage();
     expect(volume(run(doc))).toBeCloseTo(900, 3);
-    expect(performance.now() - t).toBeLessThan(5000);
+    expect(process.cpuUsage(t).user / 1e6).toBeLessThan(5); // processor time, so a busy machine doesn't matter
   });
 
   it("builds random tangles of lines and arcs without the geometry engine failing", () => {

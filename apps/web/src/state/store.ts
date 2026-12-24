@@ -112,6 +112,8 @@ export interface AppState {
   doc: WhittleDocument;
   historyTick: number;
   dirty: boolean;
+  /** The Problems list in the status bar is open. */
+  problemsOpen: boolean;
   fileName: string | null;
 
   regen: RegenResult | null;
@@ -180,6 +182,7 @@ export const useApp = create<AppState>(() => ({
   doc: newDocument(),
   historyTick: 0,
   dirty: false,
+  problemsOpen: false,
   fileName: null,
   regen: null,
   builtDoc: null,
@@ -286,8 +289,24 @@ export function mutate(label: string, recipe: (d: Draft<WhittleDocument>) => voi
   if (next !== doc) set({ doc: next, dirty: true, historyTick: get().historyTick + 1 });
 }
 
+/** The point in the undo history that matches the saved file, so undoing back to it counts as saved again. */
+let savedAt: object | null = history.position;
+
+/** The design as it is now is what the file holds. */
+export function markSaved() {
+  savedAt = history.position;
+  set({ dirty: false });
+}
+
+/** The design as it is now is in no file (recovered work, an old version), however far it is undone. */
+export function markUnsaved() {
+  savedAt = null;
+  set({ dirty: true });
+}
+
 export function replaceDocument(doc: WhittleDocument, fileName: string | null) {
   history.clear();
+  savedAt = history.position;
   set({
     // A file from an older version may lack metadata for some bodies (so they couldn't be hidden or renamed).
     doc: produce(doc, syncBodies),
@@ -324,7 +343,7 @@ export function undo() {
   }
   const r = history.undo(get().doc);
   if (r) {
-    set({ doc: r.state, dirty: true, historyTick: get().historyTick + 1, selection: [] });
+    set({ doc: r.state, dirty: history.position !== savedAt, historyTick: get().historyTick + 1, selection: [] });
     toast("info", `Undid ${r.label}`);
   }
 }
@@ -333,7 +352,7 @@ export function redo() {
   if (get().session) return;
   const r = history.redo(get().doc);
   if (r) {
-    set({ doc: r.state, dirty: true, historyTick: get().historyTick + 1, selection: [] });
+    set({ doc: r.state, dirty: history.position !== savedAt, historyTick: get().historyTick + 1, selection: [] });
     toast("info", `Redid ${r.label}`);
   }
 }

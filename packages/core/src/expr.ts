@@ -151,8 +151,32 @@ export function parse(src: string): Node {
     }
     return base;
   }
+  /** The unit after an inch fraction starting at token `i` ("1/2 in", "1/2\""): only inches are written this way. */
+  const inchFraction = (i: number): { value: number; unit: string } | null => {
+    const [a, slash, b, u] = [toks[i], toks[i + 1], toks[i + 2], toks[i + 3]];
+    const whole = (t?: Token) => t?.k === "num" && /^\d+$/.test(t.v);
+    if (!whole(a) || !slash || !isOp(slash, "/") || !whole(b) || Number(b!.v) === 0 || u?.k !== "id" || !["in", "inch"].includes(u.v)) return null;
+    return { value: Number(a!.v) / Number(b!.v), unit: u.v };
+  };
+  /** Not after "*", "/" or "^": in "2 * 1/2 in" the reader's order is unclear, so it keeps its usual meaning. */
+  const startsTerm = (i: number) => {
+    const before = toks[i - 1];
+    return !before || (before.k === "op" && ["+", "-", "(", ","].includes(before.v)) || (before.k === "id" && has(UNIT_LITERALS, before.v));
+  };
+
   function primary(): Node {
+    const at = p;
     const t = next();
+    if (t.k === "num" && startsTerm(at)) {
+      // 1/2 in  and  1 1/2 in, the way inches are written.
+      const plain = inchFraction(at);
+      const mixed = !plain && /^\d+$/.test(t.v) ? inchFraction(at + 1) : null;
+      const f = plain ?? mixed;
+      if (f) {
+        p = at + (plain ? 4 : 5);
+        return { t: "num", value: f.value + (mixed ? Number(t.v) : 0), unit: f.unit, pos: t.pos };
+      }
+    }
     if (t.k === "num") {
       const node: Node = { t: "num", value: parseFloat(t.v), pos: t.pos };
       const u = peek();
@@ -162,7 +186,13 @@ export function parse(src: string): Node {
       } else return node;
       // Mixed units read as a sum, the way people write them: 5' 6"  or  1 m 20 cm.
       let out: Node = node;
-      while (peek().k === "num" && toks[p + 1]?.k === "id" && has(UNIT_LITERALS, toks[p + 1]!.v)) {
+      while (peek().k === "num" && ((toks[p + 1]?.k === "id" && has(UNIT_LITERALS, toks[p + 1]!.v)) || (u.v === "ft" && (inchFraction(p) || inchFraction(p + 1))))) {
+        if (toks[p + 1]?.k !== "id") {
+          // 5' 6 1/2"
+          const right = primary();
+          out = { t: "bin", op: "+", left: out, right, pos: right.pos };
+          continue;
+        }
         const n = next();
         const unit = next().v;
         out = { t: "bin", op: "+", left: out, right: { t: "num", value: parseFloat(n.v), unit, pos: n.pos }, pos: n.pos };
@@ -202,6 +232,16 @@ export function parse(src: string): Node {
 }
 
 const CONSTANTS: Record<string, number> = { pi: Math.PI, PI: Math.PI, tau: Math.PI * 2 };
+
+/** What is wrong with how an expression is written, or null (unknown names and unit mismatches are fine here). */
+export function syntaxError(src: string): string | null {
+  try {
+    parse(src);
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
 
 /** All identifiers (parameter references) used by an expression. */
 export function referencedNames(src: string): string[] {

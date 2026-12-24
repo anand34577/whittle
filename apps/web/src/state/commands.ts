@@ -24,7 +24,7 @@ import {
   startWeb,
   startConstructionPlane,
   startJoint,
-  startOffsetFace, startPressPull,
+  startPressPull,
   startEdgeFeature,
   startEdgeFeatureAll,
   startOffset,

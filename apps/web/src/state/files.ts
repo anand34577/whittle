@@ -27,7 +27,10 @@ import { deleteStored, listStored, readStored, writeStored } from "./stored";
 import { getKernel } from "./kernel";
 import { addLocalVersion, listLocalVersions } from "./localHistory";
 import { ApiError, api, apiJson, ask, invoke, tauri } from "./platform";
-import { commitSession, mutate, replaceDocument, toast, useApp } from "./store";
+import { cancelSession, commitSession, markSaved, markUnsaved, mutate, replaceDocument, toast, useApp } from "./store";
+import { problemsOf } from "./problems";
+import { forgetCopiedSteps } from "./steps";
+import { forgetSketchClip } from "./constraintOps";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type FileHandle = any;
@@ -174,6 +177,15 @@ function show(doc: WhittleDocument, fileName: string | null, loc: DocLocation) {
   useApp.setState({ panel: null, viewRequest: { kind: "home", at: Date.now() } });
 }
 
+/** On sign-out: the design, its undo history and where it was saved go, so the next person starts empty. */
+export function closeDesign() {
+  cancelSession();
+  cancelAutosave();
+  show(newDocument("Untitled", useApp.getState().prefs.units), null, { kind: "none" });
+  forgetCopiedSteps();
+  forgetSketchClip();
+}
+
 export async function newDesign(units: LengthUnit = useApp.getState().prefs.units, name = "Untitled") {
   if (!(await confirmDiscard())) return false;
   show(newDocument(name, units), null, { kind: "none" });
@@ -189,7 +201,7 @@ export function loadDocument(doc: WhittleDocument, fileName: string | null) {
 export async function loadDocumentConfirm(doc: WhittleDocument, fileName: string | null, unsaved = false): Promise<boolean> {
   if (!(await confirmDiscard())) return false;
   loadDocument(doc, fileName);
-  if (unsaved) useApp.setState({ dirty: true }); // recovered work has not been saved to a file
+  if (unsaved) markUnsaved(); // recovered work has not been saved to a file
   return true;
 }
 
@@ -304,98 +316,106 @@ export async function openDroppedFile(file: File) {
 
 /* ───────────────────────────── Save ───────────────────────────── */
 
-let saving = false;
+/** The save under way, if any: which place it started from. */
+let saving: { from: DocLocation } | null = null;
+
+/** Where a save put the design, and the name to show for it. */
+interface SavedAs {
+  label: string;
+  location: DocLocation;
+}
 
 export async function saveDesign(saveAs = false): Promise<boolean> {
-  if (saving) return false;
+  if (saving) {
+    // Pressing Save twice needs no answer, but a different design waiting its turn does.
+    if (saving.from !== location) toast("info", "The other design is still being saved. Save again in a moment.");
+    return false;
+  }
   commitSession();
-  saving = true;
+  // The save belongs to the design open now. Another one may be opened before it ends, and must not inherit its place.
+  const from = location;
+  saving = { from };
   const task = startTask("Saving…");
   try {
     const { doc } = useApp.getState();
     const bytes = serializeDocument(doc, thumbnail());
     const suggested = safeName(doc.name) + FILE_EXTENSION;
-    let label: string;
     const kind = platform();
-    if (kind === "server") {
-      label = await saveToServer(bytes, saveAs);
-    } else if (kind === "desktop") {
-      let path = location.kind === "path" && !saveAs ? location.path : null;
-      path ??= await invoke<string | null>("save_dialog", { name: suggested, filters: DESIGN_FILTER });
-      if (!path) return false;
-      await desktopWrite(path, bytes);
-      location = { kind: "path", path };
-      label = path.split(/[\\/]/).pop() ?? suggested;
-    } else {
-      if (w.showSaveFilePicker) {
-        let h = location.kind === "handle" && !saveAs ? location.handle : null;
-        const write = async (handle: FileHandle) => {
-          const writable = await handle.createWritable();
-          await writable.write(bytes);
-          await writable.close();
-        };
-        try {
-          h ??= await w.showSaveFilePicker({ suggestedName: suggested, types: PICKER_TYPES });
-          await write(h);
-        } catch (e) {
-          // The file was moved or deleted, or permission to it was taken back: ask where to save instead of failing every time.
-          if (isAbort(e) || location.kind !== "handle" || saveAs) throw e;
-          h = await w.showSaveFilePicker({ suggestedName: suggested, types: PICKER_TYPES });
-          await write(h);
-        }
-        location = { kind: "handle", handle: h };
-        label = h.name;
-      } else {
-        download(bytes, suggested, "application/vnd.whittle+zip");
-        label = suggested;
+    const saved = kind === "server" ? await saveToServer(from, bytes, saveAs) : kind === "desktop" ? await saveToDisk(from, bytes, saveAs, suggested) : await saveInBrowser(from, bytes, saveAs, suggested);
+    if (!saved) return false;
+    // The browser has no file history of its own: keep a copy of every save.
+    if (kind === "browser" && doc.id) void addLocalVersion({ docId: doc.id, name: doc.name, at: Date.now(), bytes }).catch(() => {});
+    if (location === from) {
+      location = saved.location;
+      useApp.setState({ fileName: saved.label });
+      // Edits made while the save was in flight stay unsaved.
+      if (useApp.getState().doc === doc) {
+        markSaved();
+        clearAutosave(doc.id); // the saved file is now the safe copy
       }
-      // The browser has no file history of its own: keep a copy of every save.
-      if (doc.id) void addLocalVersion({ docId: doc.id, name: doc.name, at: Date.now(), bytes }).catch(() => {});
+      toast("ok", "Saved");
+    } else {
+      toast("ok", `Saved ${doc.name}`);
     }
-    // Edits made while the save was in flight stay unsaved.
-    if (useApp.getState().doc === doc) {
-      useApp.setState({ dirty: false });
-      clearAutosave(); // the saved file is now the safe copy
-    }
-    useApp.setState({ fileName: label });
-    toast("ok", "Saved");
     return true;
   } catch (e) {
     if (!isAbort(e)) toast("error", "Couldn't save: " + errText(e, String(e)));
     return false;
   } finally {
-    saving = false;
+    saving = null;
     task.done();
   }
 }
 
-async function saveToServer(bytes: Uint8Array, saveAs: boolean): Promise<string> {
-  const body = bytes as BlobPart;
-  if (location.kind === "server" && !saveAs) {
-    const path = `/designs/${encodeURIComponent(location.id)}`;
-    try {
-      const r = await apiJson<{ id: string; version: number; name: string }>(path, { method: "PUT", body, headers: { "If-Match": String(location.version) } });
-      location = { ...location, version: r.version };
-      return r.name;
-    } catch (e) {
-      // Deleted elsewhere (another tab or device): save it as a new design rather than losing the work.
-      if (e instanceof ApiError && e.status === 404) {
-        const r = await apiJson<{ id: string; version: number; name: string }>("/designs", { method: "POST", body });
-        location = { kind: "server", id: r.id, version: r.version };
-        return r.name;
-      }
-      if (!(e instanceof ApiError) || e.status !== 409) throw e;
-      if (!(await ask({ title: "There's a newer version", message: `${e.message} Save your changes as the newest version anyway? The other version stays in the history.`, confirmLabel: "Save anyway" }))) {
-        throw new DOMException("", "AbortError");
-      }
-      const r = await apiJson<{ id: string; version: number; name: string }>(path, { method: "PUT", body });
-      location = { ...location, version: r.version };
-      return r.name;
-    }
+async function saveToDisk(from: DocLocation, bytes: Uint8Array, saveAs: boolean, suggested: string): Promise<SavedAs | null> {
+  const path = from.kind === "path" && !saveAs ? from.path : await invoke<string | null>("save_dialog", { name: suggested, filters: DESIGN_FILTER });
+  if (!path) return null;
+  await desktopWrite(path, bytes);
+  return { label: path.split(/[\\/]/).pop() ?? suggested, location: { kind: "path", path } };
+}
+
+async function saveInBrowser(from: DocLocation, bytes: Uint8Array, saveAs: boolean, suggested: string): Promise<SavedAs> {
+  if (!w.showSaveFilePicker) {
+    download(bytes, suggested, "application/vnd.whittle+zip");
+    return { label: suggested, location: from };
   }
-  const r = await apiJson<{ id: string; version: number; name: string }>("/designs", { method: "POST", body });
-  location = { kind: "server", id: r.id, version: r.version };
-  return r.name;
+  const pick = () => w.showSaveFilePicker!({ suggestedName: suggested, types: PICKER_TYPES });
+  const write = async (handle: FileHandle) => {
+    const writable = await handle.createWritable();
+    await writable.write(bytes);
+    await writable.close();
+  };
+  let h = from.kind === "handle" && !saveAs ? from.handle : await pick();
+  try {
+    await write(h);
+  } catch (e) {
+    // The file was moved or deleted, or permission to it was taken back: ask where to save instead of failing every time.
+    if (isAbort(e) || from.kind !== "handle" || saveAs) throw e;
+    h = await pick();
+    await write(h);
+  }
+  return { label: h.name, location: { kind: "handle", handle: h } };
+}
+
+async function saveToServer(from: DocLocation, bytes: Uint8Array, saveAs: boolean): Promise<SavedAs> {
+  const body = bytes as BlobPart;
+  const send = async (path: string, init: RequestInit): Promise<SavedAs> => {
+    const r = await apiJson<{ id: string; version: number; name: string }>(path, { ...init, body });
+    return { label: r.name, location: { kind: "server", id: r.id, version: r.version } };
+  };
+  if (from.kind !== "server" || saveAs) return send("/designs", { method: "POST" });
+  const path = `/designs/${encodeURIComponent(from.id)}`;
+  try {
+    return await send(path, { method: "PUT", headers: { "If-Match": String(from.version) } });
+  } catch (e) {
+    // Deleted elsewhere (another tab or device): save it as a new design rather than losing the work.
+    if (e instanceof ApiError && e.status === 404) return send("/designs", { method: "POST" });
+    if (!(e instanceof ApiError) || e.status !== 409) throw e;
+    if (!(await ask({ title: "There's a newer version", message: `${e.message} Save your changes as the newest version anyway? The other version stays in the history.`, confirmLabel: "Save anyway" }))) {
+      throw new DOMException("", "AbortError");
+    }
+    return send(path, { method: "PUT" });
+  }
 }
 
 /** A copy of the design as a .whittle file on this computer. */
@@ -428,15 +448,25 @@ const EXPORT_FILTERS: Record<string, { name: string; extensions: string[] }> = {
 export async function exportDesign(format: ExportFormat, bodyId?: string) {
   commitSession();
   const { doc, prefs } = useApp.getState();
+  const missing = failedSteps();
   try {
     // The parts list names materials, not their ids (audit K-8).
     const materialNames = format === "drawing" ? Object.fromEntries(MATERIALS.map((m) => [m.id, m.label])) : undefined;
     const file = await withTask(`Exporting ${format.toUpperCase()}…`, () => getKernel().export(doc, format, bodyId ? [bodyId] : undefined, prefs.meshQuality, format === "drawing" ? { ...prefs.drawing, materialNames } : undefined));
     const name = bodyId ? `${safeName(doc.name)} - ${safeName(doc.bodies[bodyId]?.name ?? "body")}` : safeName(doc.name);
-    if (await saveBytes(file.data, `${name}.${file.ext}`, file.mime, EXPORT_FILTERS[file.ext]!)) toast("ok", `Exported ${format.toUpperCase()}`);
+    if (await saveBytes(file.data, `${name}.${file.ext}`, file.mime, EXPORT_FILTERS[file.ext]!)) {
+      const done = `Exported ${format.toUpperCase()}`;
+      if (missing.length) toast("warn", `${done} without ${missing.join(", ")}: ${missing.length === 1 ? "that step" : "those steps"} couldn't be built.`);
+      else toast("ok", done);
+    }
   } catch (e) {
     toast("error", errText(e, "Export failed."));
   }
+}
+
+/** Steps that couldn't be built, by name: an exported file lacks what they would have made. */
+export function failedSteps(s = useApp.getState()): string[] {
+  return problemsOf(s).flatMap((p) => (p.severity === "error" && p.featureId ? [s.doc.features.find((f) => f.id === p.featureId)?.name ?? "a step"] : []));
 }
 
 /**
@@ -543,7 +573,8 @@ export async function restoreVersion(item: VersionItem) {
     const loc = location;
     replaceDocument(doc, useApp.getState().fileName);
     location = loc;
-    useApp.setState({ panel: null, dirty: true });
+    useApp.setState({ panel: null });
+    markUnsaved();
     if (loc.kind === "path" || loc.kind === "handle") await saveDesign();
     else toast("info", "Version loaded. Save to keep it.");
   } catch (e) {
@@ -567,7 +598,7 @@ export async function openVersionAsCopy(item: VersionItem) {
     doc.id = uid("d");
     doc.name = `${doc.name} (${new Date(item.at).toLocaleString()})`;
     loadDocument(doc, null);
-    useApp.setState({ dirty: true });
+    markUnsaved();
   } catch (e) {
     toast("error", errText(e, "Couldn't open that version."));
   }
@@ -599,45 +630,65 @@ export async function readAutosave(): Promise<Draft | null> {
   }
 }
 
-function clearAutosave() {
-  void deleteStored(draftKey(useApp.getState().doc.id));
+/** The recovery copy waiting to be written, and the last one being written. */
+let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+let autosaveWrite: Promise<unknown> = Promise.resolve();
+
+function cancelAutosave() {
+  clearTimeout(autosaveTimer);
+}
+
+/** Drop a design's recovery copy, including one still waiting to be written or on its way (it would come back otherwise). */
+function clearAutosave(docId?: string) {
+  cancelAutosave();
+  void deleteStored(draftKey(docId));
+  void autosaveWrite.then(() => {
+    if (useApp.getState().doc.id === docId && !useApp.getState().dirty) return deleteStored(draftKey(docId));
+  });
+}
+
+/** Why a recovery copy couldn't be kept, and what to do about it. */
+export function draftProblem(e: unknown): string {
+  const status = e instanceof ApiError ? e.status : -1;
+  if (status === 0) return "There's no connection, so no crash-recovery copy is being kept. Whittle tries again when it's back; don't close this tab yet.";
+  if (status === 409 || status === 507) return "There's no room left for a crash-recovery copy of this design. Save it regularly.";
+  if (status === 413) return "This design is too large for crash recovery. Save it regularly.";
+  return "A crash-recovery copy of this design couldn't be kept. Save it regularly.";
 }
 
 export function startAutosave() {
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let last = useApp.getState().doc;
-  let warned = false;
+  let warned = "";
   // Designs whose recovery copy was already removed (so emptying a design deletes once, not on every change).
   // Not "written this session": a recovered design that is emptied must lose its old copy too.
   const cleared = new Set<string>();
-  useApp.subscribe((s) => {
-    if (s.doc === last) return;
-    last = s.doc;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      const { doc, fileName, session } = useApp.getState();
+  const schedule = (delay: number) => {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      const { doc, fileName, session, dirty } = useApp.getState();
       // Inside a sketch or dialog the live state is kept, so a crash doesn't lose minutes of unfinished work.
       // An early step opened on its own shows a rolled-back model; the draft keeps the design's real rollback.
       const toSave = session?.isolated ? { ...doc, rollback: session.base.rollback } : doc;
-      // An empty design needs no recovery copy, and an older one of it must not come back.
-      if (toSave.features.length === 0) {
+      // An empty or unchanged design needs no recovery copy, and an older one of it must not come back.
+      if (toSave.features.length === 0 || (!dirty && !session)) {
         if (!cleared.has(draftKey(toSave.id))) void deleteStored(draftKey(toSave.id)).catch(() => {});
         cleared.add(draftKey(toSave.id));
         return;
       }
       cleared.delete(draftKey(toSave.id));
       const draft = { doc: toSave, fileName, at: new Date().toISOString(), unfinished: !!session } satisfies Draft;
-      writeStored(draftKey(toSave.id), draft)
+      autosaveWrite = writeStored(draftKey(toSave.id), draft)
         .catch(async (e: unknown) => {
           // The server keeps a limited number of items per person (audit W-4): make room by dropping the oldest
           // other design's draft, then try once more.
-          if (!(e instanceof ApiError && e.status === 409)) throw e;
+          if (!(e instanceof ApiError && (e.status === 409 || e.status === 507))) throw e;
           const oldest = (await listStored("draft:")).filter((x) => x.key !== draftKey(toSave.id)).at(-1);
           if (!oldest) throw e;
           await deleteStored(oldest.key);
           await writeStored(draftKey(toSave.id), draft);
         })
         .then(async () => {
+          warned = "";
           // Copies of other designs go after a week, so they don't pile up.
           for (const e of await listStored("draft:")) {
             // Drafts with no known time (written by an older version) count as old.
@@ -645,13 +696,17 @@ export function startAutosave() {
           }
         })
         .catch((e: unknown) => {
-          if (!warned) {
-            warned = true;
-            const full = e instanceof ApiError && e.status === 409;
-            toast("warn", full ? "There's no room left for a crash-recovery copy of this design. Save it regularly." : "This design is too large for crash recovery. Save it regularly.");
-          }
+          const text = draftProblem(e);
+          if (warned !== text) toast("warn", (warned = text));
+          // Offline: keep trying, so the copy exists as soon as the connection is back.
+          if (e instanceof ApiError && e.status === 0) schedule(10_000);
         });
-    }, 800);
+    }, delay);
+  };
+  useApp.subscribe((s) => {
+    if (s.doc === last) return;
+    last = s.doc;
+    schedule(800);
   });
   window.addEventListener("beforeunload", (e) => {
     if (useApp.getState().dirty) e.preventDefault();

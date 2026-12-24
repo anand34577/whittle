@@ -807,6 +807,8 @@ function PipeEditor({ f }: { f: SweepFeature }) {
 }
 
 function SweepEditor({ f }: { f: SweepFeature }) {
+  // A sketch path is flat, where both choices would give the same solid: only a 3D curve has a twist to choose.
+  const curved = useApp((s) => s.doc.features.find((x) => x.id === f.path)?.type === "curve");
   if (f.pipe) return <PipeEditor f={f} />;
   return (
     <>
@@ -815,15 +817,17 @@ function SweepEditor({ f }: { f: SweepFeature }) {
       <p className="field__note">
         Draw the cross-section where the path starts, facing along it. A path is an open line (switch on <b>Open path</b> for a line) or any outline.
       </p>
-      <Segmented
-        label="Orientation"
-        value={f.orientation}
-        options={[
-          { value: "fixed", label: "Minimal twist", title: "Keeps the profile steady: best for most paths" },
-          { value: "frenet", label: "Follow curve", title: "Turns with the curvature of the path: helices and 3D curves" },
-        ]}
-        onChange={(v) => upd(f, "Orientation", (d) => void (d.orientation = v))}
-      />
+      {curved && (
+        <Segmented
+          label="Orientation"
+          value={f.orientation}
+          options={[
+            { value: "fixed", label: "Minimal twist", title: "Keeps the profile steady: best for most paths" },
+            { value: "frenet", label: "Follow curve", title: "Turns with the curvature of the path: helices and 3D curves" },
+          ]}
+          onChange={(v) => upd(f, "Orientation", (d) => void (d.orientation = v))}
+        />
+      )}
       <OpField f={f} />
     </>
   );

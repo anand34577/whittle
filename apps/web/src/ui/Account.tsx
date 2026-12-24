@@ -8,7 +8,8 @@ import { confirmDialog, promptDialog } from "../state/dialogs";
 import { toast, useApp } from "../state/store";
 import { NumberField, Popover, Select, Switch, Tabs, TextField } from "./controls";
 import { Modal, ago } from "./Dialogs";
-import { forgetUserSettings, loadUserSettings } from "../state/userSettings";
+import { closeDesign } from "../state/files";
+import { forgetUserSettings, lastUser, loadUserSettings } from "../state/userSettings";
 import { Icon, type IconName } from "./icons";
 import { Spinner } from "./feedback";
 
@@ -21,6 +22,12 @@ async function setUser(user: ServerUser | null) {
     config = await apiJson<ServerConfig>("/config");
   } catch {
     config = { ...config, needsSetup: false, signup: false };
+  }
+  const before = lastUser();
+  if (user && before && before !== user.id) {
+    forgetUserSettings();
+    closeDesign();
+    useApp.setState({ panel: "welcome" });
   }
   useApp.setState({ platform: { ...p, user, config } });
   if (user) void loadUserSettings();
@@ -249,13 +256,15 @@ export function AccountDialog() {
   };
 
   const signOut = async () => {
+    if (useApp.getState().dirty && !(await confirmDialog({ title: "Sign out without saving?", message: "Your changes to this design haven't been saved, and signing out closes it.", confirmLabel: "Sign out without saving", danger: true }))) return;
     try {
       await apiJson("/auth/logout", { method: "POST" });
     } catch {
       /* signed out anyway */
     }
-    useApp.setState({ panel: null });
+    closeDesign();
     await setUser(null);
+    useApp.setState({ panel: "welcome" }); // behind the sign-in screen: where the next person starts
   };
 
   return (
