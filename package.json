@@ -11,6 +11,7 @@
     "preview": "node node_modules/vite/bin/vite.js preview --config apps/web/vite.config.ts",
     "test": "node node_modules/vitest/vitest.mjs run",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json",
+    "lint": "node node_modules/eslint/bin/eslint.js apps/web/src packages/core/src packages/kernel/src",
     "test:e2e": "node tests/e2e/smoke.mjs && node tests/e2e/features.mjs && node tests/e2e/advanced.mjs && node tests/e2e/modeling.mjs && node tests/e2e/constraints.mjs && node tests/e2e/pictures.mjs && node tests/e2e/shapes.mjs && node tests/e2e/sketching.mjs && node tests/e2e/audit.mjs && node tests/e2e/direct.mjs && node tests/e2e/guidance.mjs && node tests/e2e/curves.mjs && node tests/e2e/previews.mjs && node tests/e2e/palette.mjs && node tests/e2e/appearance.mjs && node tests/e2e/drawing.mjs && node tests/e2e/sketchchecks.mjs && node tests/e2e/responsive.mjs && node tests/e2e/solids.mjs && node tests/e2e/units.mjs"
   },
   "dependencies": {
@@ -34,9 +35,12 @@
     "@types/react-dom": "^19.2.0",
     "@types/three": "^0.186.0",
     "@vitejs/plugin-react": "^6.0.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "playwright-core": "^1.64.1",
     "typescript": "^5.9.3",
-    "vite": "^8.0.0",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.5",
     "vitest": "^4.0.4"
   },
   "engines": {

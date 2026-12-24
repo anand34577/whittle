@@ -24,9 +24,9 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - name: Known vulnerabilities in dependencies (reported, does not fail the build)
+      - run: npm run lint
+      - name: Known vulnerabilities in dependencies
         run: npm audit --audit-level=high
-        continue-on-error: true
       - run: npm test
       - run: npm run build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
