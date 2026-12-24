@@ -92,7 +92,7 @@ kbd {
 }
 
 .link {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 500;
 }
 .link:hover {
@@ -264,6 +264,7 @@ kbd {
   font-weight: 500;
   min-width: 80px;
   max-width: 340px;
+  text-overflow: ellipsis;
   width: auto;
   field-sizing: content;
 }
@@ -276,6 +277,8 @@ kbd {
   background: var(--bg-inset);
 }
 .docname__state {
+  flex: none;
+  white-space: nowrap;
   font-size: var(--fs-xs);
   color: var(--text-3);
   display: inline-flex;
@@ -551,7 +554,7 @@ button.docname__state:hover {
 .tree__glyph {
   width: 16px;
   font-size: 10px;
-  color: var(--accent);
+  color: var(--accent-text);
   font-style: italic;
 }
 .tree__value {
@@ -588,6 +591,11 @@ button.docname__state:hover {
 }
 .tree__row--add {
   color: var(--text-3);
+}
+/* A face or edge under its body. */
+.tree__part {
+  padding-left: 44px;
+  font-size: var(--fs-xs);
 }
 .tree__empty {
   margin: 2px 0 6px 22px;
@@ -875,7 +883,7 @@ button.docname__state:hover {
   transform-origin: 50% 50%;
 }
 .orientcube__face {
-  grid-template: 22% 1fr 22% / 22% 1fr 22%;
+  grid-template: 28% 1fr 28% / 28% 1fr 28%;
   place-items: stretch;
 }
 .orientcube__zone {
@@ -1764,6 +1772,19 @@ button.docname__state:hover {
   overflow: auto;
   min-height: 0;
 }
+.export-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--r-2);
+  background: var(--danger-soft);
+}
+.export-warning > span {
+  flex: 1 1 220px;
+}
 .export-grid > :not(.export-card),
 .export-card--slicer {
   grid-column: 1 / -1;
@@ -2211,7 +2232,7 @@ button.docname__state:hover {
   align-items: center;
   gap: 4px 6px;
   margin: -4px 0 14px;
-  padding-bottom: 12px;
+  padding: 0 20px 12px;
   border-bottom: 1px solid var(--line);
 }
 

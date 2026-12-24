@@ -193,7 +193,7 @@ pub async fn update(State(s): State<Shared>, headers: HeaderMap, AdminUser(me): 
     }
     let hash = match &b.password {
         Some(p) => {
-            check_password_rules(p).map_err(ApiError::bad_request)?;
+            check_password_rules(p, username.as_deref().unwrap_or(&t.username)).map_err(ApiError::bad_request)?;
             Some(hash_password(p.clone()).await?)
         }
         None => None,
@@ -533,7 +533,7 @@ pub async fn put_settings(State(s): State<Shared>, AdminUser(me): AdminUser, Jso
     if let Some(smtp) = p.smtp {
         apply_smtp(&mut st, smtp)?;
     }
-    st.save(&s.db).await?;
+    st.save(&s.db, &s.secrets).await?;
     *s.settings.write().await = st.clone();
     db::audit(&s.db, Some(&me.id), "settings.update", None, "").await;
     Ok(Json(view(&s, &st)))

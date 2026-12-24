@@ -33,7 +33,8 @@ Rules every operation follows:
   never handles geometric hashes.
 - **Formulas everywhere.** Any number may be a formula (`"width / 2 + 3 mm"`), so designs stay editable.
 
-Scripts and other tools can use the same API from the browser console or an embedding page:
+Scripts and other tools can use the same API from the browser console or an embedding page. It is off by default: run
+`localStorage.setItem("whittle.debug", "1")` in the console once and reload the page.
 
 ```js
 await whittle.api.run("set_parameter", { name: "wall", value: 2 });
@@ -106,4 +107,3 @@ model stops calling tools. Add a preset to `PRESETS`.
   (the browser would call `/api/ai/...` instead of the provider).
 - **Vision**: send a viewport snapshot (`thumbnailHook.image`) so the model can check its work.
 - **Streaming** replies and **plan → confirm → apply** mode for large changes.
-- **Sketch constraints** in the API once the constraint solver lands.

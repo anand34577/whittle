@@ -193,6 +193,11 @@ function radialFor(p: Pick | null): string[] {
 function RadialMenu({ x, y, ids }: { x: number; y: number; ids: string[] }) {
   const state = useApp();
   const close = () => useApp.setState({ radial: null });
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("keydown", k, true);
+    return () => window.removeEventListener("keydown", k, true);
+  }, []);
   // Newcomers get a plain list at the pointer; the wheel suits people who learn its positions (audit U-18).
   // (In a sketch the wheel is a quick tool picker and stays.)
   if (simpleToolbar(state.prefs) && state.mode.kind !== "sketch") return <ContextList x={x} y={y} ids={ids} close={close} />;
@@ -200,11 +205,6 @@ function RadialMenu({ x, y, ids }: { x: number; y: number; ids: string[] }) {
   // positions you learn don't shift.
   const slots = ids.map((id) => commandById(id));
   const items = slots.filter((c): c is Command => !!c);
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && close();
-    window.addEventListener("keydown", k, true);
-    return () => window.removeEventListener("keydown", k, true);
-  }, []);
   const R = 120;
   // The hub cancels the tool in use as well as the menu, so a right-click and the center leaves nothing armed.
   const sketchTool = state.mode.kind === "sketch" && state.mode.tool !== "select";

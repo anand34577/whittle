@@ -21,7 +21,7 @@ other people. The desktop app works on its own, offline, and keeps files and his
 - **SQLite by default** (nothing to set up) or **PostgreSQL**.
 - **Admin tools:** add, disable, promote and remove users, reset passwords, all in the app or from the
   command line.
-- **Hardened by default:** Argon2id passwords, HttpOnly SameSite cookies (Secure behind HTTPS),
+- **Hardened by default:** Argon2id passwords (the most common ones are refused), HttpOnly SameSite cookies (Secure behind HTTPS),
   brute-force lockout, CSRF protection, a strict Content-Security-Policy, and isolated per-user storage.
 
 ## Install on Linux, bare metal or LXC (x86_64 or arm64)
@@ -102,8 +102,15 @@ server {
 ```
 
 Per-person data (preferences, AI assistant settings including provider keys, and crash-recovery drafts) is
-kept in the database (`user_data` table), not in the browser, and is included in `whittle backup`. Provider
-keys are stored as plain text like the SMTP password, so protect the database and backups accordingly.
+kept in the database (`user_data` table), not in the browser, and is included in `whittle-server backup`.
+
+AI assistant settings (with their provider keys) and the SMTP password are encrypted in the database. The key is
+`WHITTLE_SECRET_KEY`, or else the file `secret.key`, which the server makes in the data directory on first start.
+Values stored by an older version are encrypted when the server starts. A copy of the database, or a backup, doesn't
+give these secrets away by itself, but a copy of the whole data directory does unless you set `WHITTLE_SECRET_KEY`.
+If the key is lost or changed, nothing else is affected: the log says so, and people enter their AI keys, and an
+administrator the SMTP password, again. To move from the file to the setting, use the contents of the file as
+`WHITTLE_SECRET_KEY`. Backups made before this version hold the secrets as plain text.
 
 ## Settings
 
@@ -122,7 +129,8 @@ after changes: `sudo systemctl restart whittle`.
 | `WHITTLE_SECURE_COOKIES` | on when the public URL is https | Force Secure cookies on or off. |
 | `WHITTLE_MAX_UPLOAD_MB` | `64` | Largest design that can be saved. |
 | `WHITTLE_MAX_VERSIONS` | `50` | Versions kept per design; older ones are pruned. |
-| `WHITTLE_USER_QUOTA_MB` | `0` (no limit) | Disk space each account's designs may use, all kept versions included. A save over the limit is refused with a message. Set it when sign-up is open. |
+| `WHITTLE_USER_QUOTA_MB` | `0` (no limit) | Disk space each account may use: designs with all kept versions, and personal data (settings and crash-recovery copies). Anything over the limit is refused with a message. Settings up to 64 KB are always saved, and a design that only fits without older recovery copies replaces them. Set it when sign-up is open. |
+| `WHITTLE_SECRET_KEY` | a file, `secret.key` in `WHITTLE_DATA` | Encrypts AI provider keys and the SMTP password in the database. At least 16 characters, e.g. from `openssl rand -base64 32`. Keep it: without it those have to be entered again. |
 | `WHITTLE_SESSION_DAYS` | `30` | How long a sign-in lasts. |
 | `WHITTLE_AI` | `true` | Allow the in-app AI assistant. The browser may then call any HTTPS provider and model servers on plain HTTP (this computer or the local network, e.g. `http://192.168.1.20:11434/v1`); browsers only allow plain-HTTP model servers from a page that is itself served over HTTP, or on `localhost`. `false` hides the assistant and keeps the strictest browser security policy. |
 | `WHITTLE_TRUST_PROXY` | `false` | Set to `true` only behind a reverse proxy you control that sets `X-Forwarded-For`. Sign-in and password-reset limits then count each visitor's own address; without it they all share the proxy's address, so a few failed attempts lock everyone out. Never enable it when the server is reachable directly. |
@@ -310,11 +318,17 @@ lines) and every design file, so a backup from SQLite restores into PostgreSQL a
 Moving to a new machine: install there, then `restore` the backup. Sessions aren't kept: people sign in
 again.
 
+AI provider keys and the SMTP password are in the backup only in encrypted form, and the key is not in it. Keep the
+contents of `/var/lib/whittle/secret.key` (or your `WHITTLE_SECRET_KEY`) somewhere else, such as a password manager.
+On a new machine, set `WHITTLE_SECRET_KEY` to it and restart. Without it everything else is restored, and those
+secrets have to be entered again; `restore` and `whittle-server doctor` tell you when that is the case.
+
 Storage layout:
 
 ```
 /var/lib/whittle/
   whittle.db                     SQLite database (accounts, settings, design list, audit log)
+  secret.key                     encrypts AI keys and the SMTP password (unless WHITTLE_SECRET_KEY is set)
   designs/<id>/v<n>.whittle      every kept version of every design
   designs/<id>/thumb.png         latest thumbnail
   backups/                       automatic pre-upgrade backups

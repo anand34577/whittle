@@ -201,7 +201,7 @@ export function makeImport(doc: WhittleDocument, fileName: string, format: "step
 }
 
 export function makeSweep(doc: WhittleDocument, profile: Id, path: Id): Feature {
-  return { id: uid("sw"), type: "sweep", name: nextName(doc, "Sweep"), profile, path, orientation: "frenet", op: "new" };
+  return { id: uid("sw"), type: "sweep", name: nextName(doc, "Sweep"), profile, path, orientation: doc.features.find((f) => f.id === path)?.type === "curve" ? "frenet" : "fixed", op: "new" };
 }
 
 /** A tube along a path sketch: round or square, solid or hollow (wall 0 = solid). */

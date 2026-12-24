@@ -62,7 +62,7 @@ function nearest(c: LooseCurve, p: Vec2): { t: number; d: number } {
 }
 
 /** Points where a line through `p` along `d` meets a circle, as line parameters. */
-function lineCircle(p: Vec2, d: Vec2, c: Vec2, r: number, tol: number): number[] {
+function lineCircle(p: Vec2, d: Vec2, c: Vec2, r: number): number[] {
   const f = sub(p, c);
   const A = dot(d, d);
   if (A === 0) return [];
@@ -90,7 +90,7 @@ function crossings(a: LooseCurve, b: LooseCurve, tol: number): [number, number][
     if (Math.abs(den) > 1e-12 * len(r) * len(s)) keep(at(a, cross(sub(b.a, a.a), s) / den));
   } else if (a.kind === "line" || b.kind === "line") {
     const [l, c] = (a.kind === "line" ? [a, b] : [b, a]) as [Extract<LooseCurve, { kind: "line" }>, Arc];
-    for (const t of lineCircle(l.a, sub(l.b, l.a), c.c, c.r, tol)) keep(at(l, t));
+    for (const t of lineCircle(l.a, sub(l.b, l.a), c.c, c.r)) keep(at(l, t));
   } else {
     const [p, q] = [a as Arc, b as Arc];
     const d = len(sub(q.c, p.c));

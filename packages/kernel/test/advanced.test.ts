@@ -2,7 +2,7 @@
 import { createRequire } from "node:module";
 import { beforeAll, describe, expect, it } from "vitest";
 import opencascade from "replicad-opencascadejs";
-import { setOC } from "replicad";
+import { makeCylinder, measureShapeVolumeProperties, setOC } from "replicad";
 import {
   type CoilFeature,
   type DraftFeature,
@@ -34,7 +34,7 @@ import {
   newDocument,
   uid,
 } from "@whittle/core";
-import { Builder } from "../src/build";
+import { Builder, hollowOut } from "../src/build";
 import { exportShapes } from "../src/exporters";
 
 beforeAll(async () => {
@@ -70,6 +70,17 @@ function box(doc: WhittleDocument, w = 20, d = 20, h = 20): PrimitiveFeature {
   b.depth = String(d);
   b.height = String(h);
   return push(doc, b, true);
+}
+
+/** The volume a binary STL encloses. */
+function stlVolume(stl: Uint8Array): number {
+  const v = new DataView(stl.buffer, stl.byteOffset);
+  let sum = 0;
+  for (let i = 0; i < v.getUint32(80, true); i++) {
+    const at = (k: number) => v.getFloat32(96 + i * 50 + k * 4, true);
+    sum += at(0) * (at(4) * at(8) - at(5) * at(7)) - at(1) * (at(3) * at(8) - at(5) * at(6)) + at(2) * (at(3) * at(7) - at(4) * at(6));
+  }
+  return sum / 6;
 }
 
 describe("extrude options", () => {
@@ -298,16 +309,47 @@ describe("sweep", () => {
     expect(r.bodies[0]!.volume).toBeCloseTo(Math.PI * 4 * 30, 0);
   });
 
-  it("sweeps a tube profile (with a hole) along a bent path", () => {
-    const doc = newDocument();
-    const prof = sketch(doc, [circle(3), circle(2)]);
-    const path = sketch(doc, [{ id: uid("e"), type: "polyline", open: true, smooth: true, points: [["0", "0"], ["0", "20"], ["15", "35"], ["35", "40"]] }], { kind: "origin", plane: "XZ", offset: "0" });
-    push(doc, makeSweep(doc, prof.id, path.id) as SweepFeature, true);
-    const r = new Builder().regen(doc, "final");
-    ok(r);
-    expect(r.bodies[0]!.volume).toBeGreaterThan(0);
-    // Ring area 5π per mm of path; the path is longer than 40 mm.
-    expect(r.bodies[0]!.volume).toBeGreaterThan(5 * Math.PI * 40);
+  // Smooth paths that straighten or bend back: following the curvature there twists the solid without any error.
+  const BENDS: Record<string, [string, string][]> = {
+    "one way": [["0", "0"], ["0", "20"], ["15", "35"], ["35", "40"]],
+    "back and forth": [["0", "0"], ["10", "25"], ["-5", "50"], ["0", "80"]],
+    gently: [["0", "0"], ["0", "30"], ["8", "60"], ["10", "90"]],
+  };
+  // By Pappus, a profile centred on the path sweeps its area times the path's length (measured from the solid itself).
+  it.each(Object.entries(BENDS))("sweeps a solid and a tube along a path that bends %s, with exact volumes", async (_name, points) => {
+    const volume = async (radii: number[], orientation: SweepFeature["orientation"]) => {
+      const doc = newDocument();
+      const prof = sketch(doc, radii.map((r) => circle(r)));
+      const path = sketch(doc, [{ id: uid("e"), type: "polyline", open: true, smooth: true, points }], { kind: "origin", plane: "XZ", offset: "0" });
+      const sw = push(doc, makeSweep(doc, prof.id, path.id) as SweepFeature, true);
+      sw.orientation = orientation; // older files say "frenet": they must come out right too
+      const b = new Builder();
+      const r = b.regen(doc, "final");
+      ok(r);
+      const stl = (await exportShapes(doc, b.shapes(doc), "stl")).data;
+      return { solid: r.bodies[0]!.volume, mesh: stlVolume(stl) };
+    };
+    const pipe = newDocument();
+    const p = sketch(pipe, [{ id: uid("e"), type: "polyline", open: true, smooth: true, points }], { kind: "origin", plane: "XZ", offset: "0" });
+    const f = makePipe(pipe, p.id) as SweepFeature;
+    f.pipe = { shape: "circle", size: "6", wall: "1" };
+    push(pipe, f, true);
+    const tube = new Builder().regen(pipe, "final").bodies[0]!.volume;
+    const straight = points.slice(1).reduce((n, q, i) => n + Math.hypot(+q[0] - +points[i]![0], +q[1] - +points[i]![1]), 0);
+    expect(tube).toBeGreaterThanOrEqual(5 * Math.PI * straight * 0.999);
+    for (const o of ["fixed", "frenet"] as const) {
+      const hollow = await volume([3, 2], o);
+      expect(hollow.solid / tube).toBeCloseTo(1, 3);
+      expect(hollow.mesh / tube).toBeCloseTo(1, 1);
+      expect((await volume([3], o)).solid / tube).toBeCloseTo(9 / 5, 3);
+    }
+  });
+
+  it("refuses a hollow that lost or kept a piece", () => {
+    const outer = makeCylinder(5, 10, [0, 0, 0], [0, 0, 1]);
+    // An "inside" that sticks out breaks the promise that all of it is removed.
+    expect(() => hollowOut(outer, [makeCylinder(2, 30, [0, 0, 0], [0, 0, 1])], "no")).toThrow("no");
+    expect(measureShapeVolumeProperties(hollowOut(outer, [makeCylinder(2, 10, [0, 0, 0], [0, 0, 1])], "no")).volume).toBeCloseTo(Math.PI * 21 * 10, 3);
   });
 
   it("asks for picks when the sketches are missing", () => {

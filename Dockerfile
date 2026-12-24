@@ -16,7 +16,7 @@ WORKDIR /src
 COPY apps/server ./
 RUN cargo build --release --locked
 
-FROM alpine:3.20
+FROM alpine:3.25
 RUN adduser -D -H -h /data whittle && mkdir /data && chown whittle /data
 COPY --from=server /src/target/release/whittle-server /usr/local/bin/whittle-server
 COPY --from=web /src/apps/web/dist /srv/whittle

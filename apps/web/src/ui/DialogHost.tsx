@@ -2,11 +2,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type ConfirmRequest, type PromptRequest, closeDialog, useDialogs } from "../state/dialogs";
 import { Icon } from "./icons";
+import { trapTab, useFocusReturn } from "./Modal";
 import { GUIDES, GuideCard } from "./toolGuides";
 
 function ConfirmView({ req }: { req: ConfirmRequest }) {
-  const ok = useRef<HTMLButtonElement>(null);
-  useEffect(() => ok.current?.focus(), []);
+  // A stray Enter must not lose work: a dangerous question starts on Cancel.
+  const start = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useFocusReturn();
+  useEffect(() => start.current?.focus(), []);
   const done = (v: boolean) => {
     closeDialog(req);
     req.resolve(v);
@@ -14,6 +18,7 @@ function ConfirmView({ req }: { req: ConfirmRequest }) {
   return (
     <div className="scrim scrim--dialog" onMouseDown={() => done(false)}>
       <div
+        ref={box}
         className="dialog"
         role="alertdialog"
         aria-modal="true"
@@ -23,6 +28,7 @@ function ConfirmView({ req }: { req: ConfirmRequest }) {
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Escape") done(false);
+          trapTab(e, box.current);
         }}
       >
         <div className={`dialog__icon ${req.danger ? "is-danger" : ""}`}>
@@ -40,10 +46,10 @@ function ConfirmView({ req }: { req: ConfirmRequest }) {
           )}
         </div>
         <footer className="dialog__foot">
-          <button className="btn btn--ghost" onClick={() => done(false)}>
+          <button ref={req.danger ? start : undefined} className="btn btn--ghost" onClick={() => done(false)}>
             {req.cancelLabel}
           </button>
-          <button ref={ok} className={`btn ${req.danger ? "btn--danger-solid" : "btn--accent"}`} onClick={() => done(true)}>
+          <button ref={req.danger ? undefined : start} className={`btn ${req.danger ? "btn--danger-solid" : "btn--accent"}`} onClick={() => done(true)}>
             {req.confirmLabel}
           </button>
         </footer>
@@ -56,6 +62,8 @@ function PromptView({ req }: { req: PromptRequest }) {
   const [value, setValue] = useState(req.initial);
   const [touched, setTouched] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLFormElement>(null);
+  useFocusReturn();
   useEffect(() => {
     input.current?.focus();
     input.current?.select();
@@ -75,6 +83,7 @@ function PromptView({ req }: { req: PromptRequest }) {
   return (
     <div className="scrim scrim--dialog" onMouseDown={() => done(null)}>
       <form
+        ref={box}
         className="dialog dialog--prompt"
         role="dialog"
         aria-modal="true"
@@ -87,6 +96,7 @@ function PromptView({ req }: { req: PromptRequest }) {
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Escape") done(null);
+          trapTab(e, box.current);
         }}
       >
         <div className="dialog__body">

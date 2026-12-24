@@ -28,7 +28,7 @@ import {
   restoreVersion,
 } from "../state/files";
 import { apiJson, ask, invoke } from "../state/platform";
-import { exportParametersCsv, importParametersCsv, sendToSlicer } from "../state/files";
+import { exportParametersCsv, failedSteps, importParametersCsv, sendToSlicer } from "../state/files";
 import { mutate, selectedBodyId, setPrefs, toast, useApp } from "../state/store";
 import { promptDialog } from "../state/dialogs";
 import { TEMPLATES } from "../state/templates";
@@ -356,6 +356,7 @@ export function ExportDialog() {
   const selectedName = useApp((s) => (selected ? s.doc.bodies[selected]?.name : undefined));
   const [onlySelected, setOnlySelected] = useState(true);
   const quality = useApp((s) => s.prefs.meshQuality);
+  const missing = useApp((s) => failedSteps(s).join(", "));
   const items: { f: ExportFormat; title: string; sub: string; body: string; ext?: string }[] = [
     { f: "step", title: "STEP", sub: "Engineering & manufacturing", body: "Exact geometry that every professional CAD app opens. Use it for CNC machining, CAM and manufacturers." },
     { f: "glb", title: "glTF (GLB)", sub: "Web, AR, games, rendering", body: "Colors and finishes included. For game engines, renderers, web product viewers and AR." },
@@ -371,6 +372,17 @@ export function ExportDialog() {
         <p className="modal__lede">There's nothing to export yet. Create a body first.</p>
       ) : (
         <div className="export-grid">
+          {missing && (
+            <div className="export-warning" role="alert">
+              <Icon name="warning" size={18} />
+              <span>
+                <b>Some steps couldn't be built: {missing}.</b> The file will be missing what they make.
+              </span>
+              <button type="button" className="btn btn--small" onClick={() => useApp.setState({ panel: null, problemsOpen: true })}>
+                Show problems
+              </button>
+            </div>
+          )}
           <div className="export-quality" role="radiogroup" aria-label="Mesh detail">
             <span className="export-quality__label">
               Mesh detail <small>for 3MF, STL, OBJ, GLB and PLY (STEP and drawings are always exact)</small>

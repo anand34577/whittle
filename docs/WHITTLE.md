@@ -153,7 +153,7 @@ used last, and the small arrow beside it lists the other ways (Rectangle: 2-poin
 
 - **Parameters:** each one with its current value; click to open the Parameters dialog.
 - **Origin:** XY, XZ and YZ planes; click one to start a sketch on it.
-- **Bodies:** colour swatch, name, show/hide eye. Click to select; double-click to edit the feature that made it.
+- **Bodies:** colour swatch, name, show/hide eye. Click to select; double-click to edit the feature that made it. The arrow lists the body's faces and edges, so they can be picked with the keyboard too (hold Shift to choose several).
 - **Sketches:** click to select, double-click or the pencil to edit. Sketches already used by a feature appear dimmed.
 
 ### Properties panel (right)
@@ -538,11 +538,15 @@ hole / 2
 | Units | `mm`, `cm`, `m`, `µm` (or `um`), `in` (or `inch`, `"`), `ft` (or `'`), `yd`, `mil` (or `thou`), `deg`, `°`, `rad` |
 | Functions | `sin cos tan asin acos atan atan2 sqrt cbrt abs sign round floor ceil trunc min max pow exp ln log hypot mod` (`log` is base 10) |
 | Constants | `pi`, `tau` |
+| Inch fractions | `1/2 in`, `1 1/2 in`, `5' 6 1/2"` |
+| Counts | A count is a whole number: `2.5` is rounded to 3, and the field says so |
 | Unit checking | Adding a length to an angle is an error, with a clear message |
 | Bare numbers | Use the field's unit (the design unit for lengths, degrees for angles) |
 | Safety | Names are validated, and circular references are detected and reported |
 
 Changing a parameter rebuilds everything that uses it.
+
+**Spreadsheets.** *Import CSV* reads commas or semicolons between cells. In a semicolon sheet the comma is the decimal mark, so `1,5` is 1.5. Rows that aren't formulas are left out and named.
 
 **Variants.** In the Parameters panel, *Save current as variant* stores every parameter's value under a name ("Small", "Large", "With lid"). Click a variant to switch the whole design to it; the active one is highlighted. Variants are saved in the file.
 
@@ -704,7 +708,7 @@ The format is plain JSON, open and readable. Format 2 (Whittle 0.4) adds optiona
 
 - **Save** (Ctrl+S) and **Save as** (Ctrl+Shift+S) use the system file dialog where the browser supports it (Chrome, Edge, the desktop app); otherwise they download the file.
 - **Open** with Ctrl+O, or **drag and drop** a `.whittle` file onto the window.
-- **Autosave:** the design is saved in the browser about a second after every change. After a crash, the start screen offers **Continue where you left off**.
+- **Autosave:** unsaved changes are copied about a second after every change (in the browser, or in your account on a server; without a connection it says so and tries again). After a crash, the start screen offers **Continue where you left off**.
 - Closing with unsaved changes asks for confirmation.
 - Desktop app: double-clicking a `.whittle` file opens it.
 - **Version history** (Export ▸ Version history, or Ctrl+K "history"): every save keeps the previous version, on your computer (desktop app), in the browser (web), or on the server (self-hosted). Restore one, or open it as a copy.
@@ -713,6 +717,8 @@ The format is plain JSON, open and readable. Format 2 (Whittle 0.4) adds optiona
 - **New versions (desktop):** once a day the app asks the project's release page for the latest version and offers its download page. Settings ▸ About has **Check now** and a switch to turn the check off; nothing else is sent.
 
 ### Export
+
+If a step couldn't be built, the Export dialog names it first: the file would be missing what that step makes.
 
 | Format | Use | Notes |
 |---|---|---|

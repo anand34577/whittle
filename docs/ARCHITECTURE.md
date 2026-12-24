@@ -38,7 +38,7 @@
 Fillets, chamfers, shells and face sketches don't store face/edge *indices*. They store a geometric fingerprint (center/mid-point, normal/tangent, surface/curve type, area/length). On every rebuild `packages/kernel/src/refs.ts` re-resolves it:
 
 1. keep candidates with the same type and orientation;
-2. a single candidate is the match even if it moved (however far: today this is silent, so a face that disappeared can be replaced by an unrelated one of the same type and direction);
+2. a single candidate is the match even if it moved; it is flagged as a **warning** when its size changed more than 4x or it moved more than 3x its own size;
 3. otherwise the closest wins, and an ambiguous choice is flagged as a **warning** so the user confirms instead of getting a silent wrong pick.
 
 `packages/kernel/test/build.test.ts` covers the key case: fillet four edges, change the sketch width 40 → 60, and the fillet stays on the same four edges with the exact expected volume.
@@ -51,7 +51,7 @@ While a fillet/chamfer/shell is being edited, the kernel also returns the bodies
 
 ## File format (.whittle)
 
-A ZIP container holding `manifest.json`, `document.json` (the source of truth), an optional `thumbnail.png`, and `imports/<id>.bin` for each embedded STEP/STL file (raw bytes; in memory they are base64 in the document). `migrate()` upgrades older schemas and refuses newer ones with a clear message.
+A ZIP container holding `manifest.json`, `document.json` (the source of truth), an optional `thumbnail.png`, and `imports/<id>.bin` for each embedded STEP/STL file (raw bytes; in memory they are base64 in the document). Every entry is checked against the ZIP's own checksum on opening, so a damaged file is refused rather than opened with a changed size. `migrate()` upgrades older schemas and refuses newer ones with a clear message.
 
 ## Swappable kernel
 

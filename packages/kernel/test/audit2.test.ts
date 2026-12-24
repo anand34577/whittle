@@ -132,11 +132,11 @@ describe("sketches with many shapes", () => {
   };
 
   it("200 separate holes build in seconds with the right volume", () => {
-    const t = Date.now();
+    const t = process.cpuUsage();
     const r = new Builder().regen(plate(200, 12, 4), "final");
     expect(r.status.map((x) => x.state)).toEqual(["ok", "ok"]);
     expect(r.bodies[0]!.volume).toBeCloseTo((300 * 300 - 200 * Math.PI * 16) * 5, -1);
-    expect(Date.now() - t).toBeLessThan(20000); // ~5 s alone; the rest is headroom for a busy test run
+    expect(process.cpuUsage(t).user / 1e6).toBeLessThan(20); // processor time (~5 s): other work on the machine doesn't count
   });
 
   it("overlapping holes still merge into one", () => {

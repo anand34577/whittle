@@ -2,7 +2,7 @@
  * The .whittle file format: a ZIP container (like 3MF / OPC) so it is
  * inspectable and robust.
  *
- *   manifest.json   format, schema and app version, units, save time (no checksum: damage shows up when document.json is read)
+ *   manifest.json   format, schema and app version, units, save time (damage is caught by the ZIP's own checksums, see checkCrc)
  *   document.json   the source of truth (parameters + feature timeline)
  *   thumbnail.png   optional preview
  *   imports/<id>.bin  an embedded STEP/STL/Whittle file as raw bytes (inside the document it is base64, 4/3 the size)
@@ -84,6 +84,40 @@ function parseDocumentJson(bytes: Uint8Array): WhittleDocument {
 /** All embedded files of one design together, unpacked (audit C-10: each entry was capped, the total wasn't). */
 const MAX_IMPORTS_BYTES = 1024 * 1024 * 1024;
 
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** The checksum the ZIP's directory holds for each entry. */
+function zipChecksums(zip: Uint8Array): Map<string, number> {
+  const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const out = new Map<string, number>();
+  let end = zip.length - 22;
+  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) return out;
+  let at = v.getUint32(end + 16, true);
+  for (let n = v.getUint16(end + 10, true); n > 0 && at + 46 <= zip.length && v.getUint32(at, true) === 0x02014b50; n--) {
+    const name = v.getUint16(at + 28, true);
+    out.set(strFromU8(zip.subarray(at + 46, at + 46 + name)), v.getUint32(at + 16, true));
+    at += 46 + name + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+  }
+  return out;
+}
+
+/** The unzip library doesn't compare checksums, so one flipped bit could quietly turn 37.25 into 47.25. */
+function checkCrc(files: Record<string, Uint8Array>, sums: Map<string, number>) {
+  for (const [name, data] of Object.entries(files)) {
+    if (sums.get(name) !== crc32(data)) throw new FileFormatError("This file is damaged: its contents don't match their checksum. Open an earlier version or another copy.");
+  }
+}
+
 export function deserializeDocument(bytes: Uint8Array): WhittleDocument {
   let files: Record<string, Uint8Array>;
   try {
@@ -95,6 +129,8 @@ export function deserializeDocument(bytes: Uint8Array): WhittleDocument {
   }
   const raw = files["document.json"];
   if (!raw) throw new FileFormatError("The file is missing its document.json (or it is too large).");
+  const sums = zipChecksums(bytes);
+  checkCrc(files, sums);
   const doc = parseDocumentJson(raw);
   // Then only the embedded files the document actually uses, up to a total size.
   const wanted = new Set(doc.features.filter((f) => f.type === "import" && !f.data).map((f) => `imports/${f.id}.bin`));
@@ -107,6 +143,7 @@ export function deserializeDocument(bytes: Uint8Array): WhittleDocument {
         return true;
       },
     });
+    checkCrc(files, sums);
   }
   for (const f of doc.features) {
     const bin = f.type === "import" && !f.data ? files[`imports/${f.id}.bin`] : undefined;
@@ -143,6 +180,8 @@ const MIGRATIONS: Record<number, Migration> = {
 
 export function migrate(input: unknown): WhittleDocument {
   if (!input || typeof input !== "object") throw new FileFormatError("The document is empty.");
+  // Some other JSON file: every design has at least one of these lists.
+  if (Array.isArray(input) || !("features" in input || "parameters" in input || "schema" in input)) throw new FileFormatError("This isn't a Whittle design.");
   let doc = input as Record<string, unknown>;
   let schema = typeof doc.schema === "number" && Number.isFinite(doc.schema) ? Math.floor(doc.schema) : 1;
   if (schema > SCHEMA_VERSION) {
@@ -178,6 +217,9 @@ export function migrate(input: unknown): WhittleDocument {
     if (ids.has(f.id as string)) throw new FileFormatError("The document's feature list is damaged (two steps share an id).");
     ids.add(f.id as string);
     if (f.type === "sketch") {
+      if (!(typeof f.plane === "object" && f.plane && typeof (f.plane as Record<string, unknown>).kind === "string")) {
+        throw new FileFormatError(`The document's feature list is damaged (${typeof f.name === "string" && f.name ? f.name : "a sketch"} has no plane).`);
+      }
       if (!Array.isArray(f.entities)) f.entities = [];
       f.entities = (f.entities as unknown[]).filter(isRecord);
       for (const e of f.entities as Record<string, unknown>[]) {

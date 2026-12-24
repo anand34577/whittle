@@ -122,6 +122,21 @@
   }
 }
 
+/* A narrow title bar: the coloured dot alone tells saved from unsaved (its text stays for screen readers and the tooltip). */
+@media (max-width: 960px) {
+  .docname__state,
+  [data-theme^="daylight"] .docname__state {
+    font-size: 0;
+    gap: 0;
+  }
+}
+
+@media (max-width: 820px) {
+  .brand__word {
+    display: none;
+  }
+}
+
 /* Tablets in portrait and phones: the title bar keeps what you need every minute. */
 @media (max-width: 760px) {
   .brand,

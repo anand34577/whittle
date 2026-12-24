@@ -1,6 +1,6 @@
 /**
  * Command history built on Immer patches. Every user action is a labelled
- * command that records forward and inverse patches, giving unlimited undo/redo
+ * command that records forward and inverse patches, giving undo/redo (the last 500 steps)
  * and a replayable log (the basis for autosave, recovery and future collab).
  */
 import { type Draft, type Patch, applyPatches, enablePatches, produceWithPatches } from "immer";
@@ -19,6 +19,8 @@ export interface HistoryEntry {
 export class History<T> {
   private undoStack: HistoryEntry[] = [];
   private redoStack: HistoryEntry[] = [];
+  /** Stands for "before the first step still kept": a new one whenever that point changes. */
+  private base: object = {};
 
   constructor(private readonly limit = 500) {}
 
@@ -38,7 +40,10 @@ export class History<T> {
       top.at = now;
     } else {
       this.undoStack.push({ label, patches, inverse, at: now, mergeKey });
-      if (this.undoStack.length > this.limit) this.undoStack.shift();
+      if (this.undoStack.length > this.limit) {
+        this.undoStack.shift();
+        this.base = {};
+      }
     }
     this.redoStack = [];
     return next as T;
@@ -73,6 +78,10 @@ export class History<T> {
     return { state: next, label: entry.label };
   }
 
+  /** Where in the history the state is: equal to an earlier value exactly when nothing differs from that moment. */
+  get position(): object {
+    return this.undoStack[this.undoStack.length - 1]?.patches ?? this.base;
+  }
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }
@@ -86,6 +95,7 @@ export class History<T> {
     return this.redoStack[this.redoStack.length - 1]?.label;
   }
   clear(): void {
+    this.base = {};
     this.undoStack = [];
     this.redoStack = [];
   }

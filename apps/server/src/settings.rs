@@ -4,9 +4,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{db, Config};
+use crate::{
+    db,
+    secrets::{Purpose, Secrets},
+    Config,
+};
 
-const KEY: &str = "server";
+pub const KEY: &str = "server";
 
 /// How the SMTP connection is secured.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,7 +111,7 @@ pub struct ServerSettings {
 }
 
 impl ServerSettings {
-    pub async fn load(db: &db::Db, config: &Config) -> Result<Self, String> {
+    pub async fn load(db: &db::Db, config: &Config, secrets: &Secrets) -> Result<Self, String> {
         let mut s = match db::get_setting(db, KEY).await.map_err(|e| e.to_string())? {
             Some(json) => serde_json::from_str::<ServerSettings>(&json).unwrap_or_else(|e| {
                 tracing::warn!("server settings couldn't be read ({e}); using defaults");
@@ -115,14 +119,22 @@ impl ServerSettings {
             }),
             None => ServerSettings::default(),
         };
+        s.smtp.password = secrets.open_value(Purpose::SmtpPassword, &s.smtp.password).unwrap_or_else(|_| {
+            tracing::warn!("the saved mail password was encrypted with another key and can't be read. Enter it again in Administration, or set WHITTLE_SECRET_KEY to the original key.");
+            String::new()
+        });
         if !s.smtp.configured() {
             s.smtp = config.smtp.clone();
         }
         Ok(s)
     }
 
-    pub async fn save(&self, db: &db::Db) -> Result<(), sqlx::Error> {
-        db::set_setting(db, KEY, &serde_json::to_string(self).expect("settings serialize")).await
+    pub async fn save(&self, db: &db::Db, secrets: &Secrets) -> Result<(), sqlx::Error> {
+        let mut stored = self.clone();
+        if !stored.smtp.password.is_empty() {
+            stored.smtp.password = secrets.seal(Purpose::SmtpPassword, &stored.smtp.password);
+        }
+        db::set_setting(db, KEY, &serde_json::to_string(&stored).expect("settings serialize")).await
     }
 
     pub fn signup(&self, config: &Config) -> bool {

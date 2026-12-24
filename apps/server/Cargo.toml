@@ -1,6 +1,6 @@
 [package]
 name = "whittle-server"
-version = "0.19.0"
+version = "0.20.0"
 description = "Optional self-hosted server for Whittle: serves the web app, user accounts and design storage with version history"
 license = "MPL-2.0"
 edition = "2021"
@@ -26,6 +26,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 argon2 = "0.5"
 rand = "0.8"
 sha2 = "0.10"
+ring = "0.17"
 base64 = "0.22"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }

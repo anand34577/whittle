@@ -1,4 +1,4 @@
-import { type EvalContext, type EvalResult, type Quantity, evaluate, evaluateRaw, referencedNames } from "./expr";
+import { type EvalContext, type EvalResult, type Quantity, evaluate, evaluateRaw, referencedNames, syntaxError } from "./expr";
 import type { Expr, Parameter, WhittleDocument } from "./model";
 import { KIND_DIM, type LengthUnit, type QuantityKind, UNIT_LITERALS } from "./units";
 
@@ -187,16 +187,20 @@ export function parameterUses(doc: Pick<WhittleDocument, "parameters" | "feature
 }
 
 export { evaluateRaw };
+/** The separator of a CSV file: a comma, or a semicolon for sheets saved where the comma is the decimal mark. */
+function csvSeparator(text: string): "," | ";" {
+  const first = text.split(/\r?\n/, 1)[0] ?? "";
+  return !first.includes(",") && first.includes(";") ? ";" : ",";
+}
+
 /** Rows of a CSV file (quoted cells, doubled quotes, commas and newlines inside quotes). */
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
   let quoted = false;
-  // One separator per file: a comma, or a semicolon for sheets saved where the comma is the decimal mark.
-  // So an unquoted note with a ";" in a comma file stays whole (audit C-5).
-  const first = text.split(/\r?\n/, 1)[0] ?? "";
-  const sep = !first.includes(",") && first.includes(";") ? ";" : ",";
+  // One separator per file, so an unquoted note with a ";" in a comma file stays whole (audit C-5).
+  const sep = csvSeparator(text);
   for (let i = 0; i < text.length; i++) {
     const c = text[i]!;
     if (quoted) {
@@ -223,6 +227,9 @@ const KINDS = new Set<QuantityKind>(["length", "angle", "number", "count"]);
  */
 export function mergeParameterCsv(params: Parameter[], text: string, newId: () => string): { updated: string[]; added: string[]; skipped: string[] } {
   const rows = parseCsv(text);
+  // Where a semicolon separates the cells, a comma between digits is the decimal mark: 1,5 is 1.5. A function call
+  // such as max(1,5) keeps its comma.
+  const decimal = (v: string) => (csvSeparator(text) === ";" && !/[A-Za-z_]\w*\s*\(/.test(v) ? v.replace(/(\d),(\d)/g, "$1.$2") : v);
   const head = (rows[0] ?? []).map((h) => h.trim().toLowerCase());
   const col = (...names: string[]) => head.findIndex((h) => names.includes(h));
   const hasHead = col("name") >= 0;
@@ -230,12 +237,13 @@ export function mergeParameterCsv(params: Parameter[], text: string, newId: () =
   const out = { updated: [] as string[], added: [] as string[], skipped: [] as string[] };
   for (const r of rows.slice(hasHead ? 1 : 0)) {
     const name = (r[ni] ?? "").trim();
-    const expr = (r[fi] ?? "").trim();
+    const expr = decimal((r[fi] ?? "").trim());
     const kind = (r[ki] ?? "").trim().toLowerCase() as QuantityKind;
     const comment = ci >= 0 ? (r[ci] ?? "").trim() : "";
     if (!name) continue;
     const p = params.find((x) => x.name === name);
-    if (!expr || (!p && validateParamName(name, params))) {
+    // Text that isn't a formula at all is left out and named, not added as a broken parameter.
+    if (!expr || syntaxError(expr) || (!p && validateParamName(name, params))) {
       out.skipped.push(name);
       continue;
     }
