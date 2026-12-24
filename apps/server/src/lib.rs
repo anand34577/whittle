@@ -9,6 +9,8 @@ pub mod db;
 pub mod designs;
 pub mod mail;
 pub mod oidc;
+pub mod quota;
+pub mod secrets;
 pub mod settings;
 pub mod tools;
 pub mod userdata;
@@ -43,6 +45,9 @@ pub struct AppState {
     pub oidc: oidc::OidcState,
     /// Runtime settings administrators change (sign-up, single sign-on, email).
     pub settings: RwLock<settings::ServerSettings>,
+    /// Encrypts the secrets kept in the database.
+    pub secrets: secrets::Secrets,
+    pub quota_locks: quota::Locks,
     pub started: Instant,
 }
 
@@ -186,13 +191,23 @@ pub async fn build_state(config: Config) -> Result<Shared, String> {
     if config.auth_none {
         auth::ensure_local_user(&db).await.map_err(|e| e.to_string())?;
     }
-    let settings = settings::ServerSettings::load(&db, &config).await?;
+    let secrets = secrets::Secrets::open(&config)?;
+    if let Err(e) = secrets.seal_existing(&db).await {
+        tracing::warn!("couldn't encrypt the AI keys and mail password an older version stored: {e}");
+    }
+    let unreadable = secrets.unreadable(&db).await.map_err(|e| e.to_string())?;
+    if unreadable > 0 {
+        tracing::warn!("{unreadable} saved secret(s) (AI settings, mail password) were encrypted with another key and can't be read. Set WHITTLE_SECRET_KEY to the original key, or enter them again.");
+    }
+    let settings = settings::ServerSettings::load(&db, &config, &secrets).await?;
     Ok(Arc::new(AppState {
         config,
         db,
         login_failures: Mutex::new(HashMap::new()),
         oidc: oidc::OidcState::default(),
         settings: RwLock::new(settings),
+        secrets,
+        quota_locks: quota::Locks::default(),
         started: Instant::now(),
     }))
 }

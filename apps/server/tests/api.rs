@@ -677,3 +677,216 @@ async fn storage_quota_per_account() {
     // Saving again still works: the oldest version is pruned, so the total stays the same.
     assert_eq!(call(&app, Method::PUT, &path, Some(&ada), Some(Body::from(whittle("Part D"))), false, &[]).await.status, StatusCode::OK);
 }
+
+async fn put_data(app: &App, cookie: &str, key: &str, bytes: usize) -> Resp {
+    call(app, Method::PUT, &format!("/api/me/data/{key}"), Some(cookie), Some(Body::from(json!("x".repeat(bytes)).to_string())), true, &[]).await
+}
+
+/// A .whittle file that doesn't compress, with an id of its own.
+fn big_whittle(id: &str, bytes: usize) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut buf);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    z.start_file("document.json", opts).unwrap();
+    z.write_all(json!({ "id": id, "name": id, "pad": "x".repeat(bytes) }).to_string().as_bytes()).unwrap();
+    z.finish().unwrap();
+    buf.into_inner()
+}
+
+#[tokio::test]
+async fn personal_data_counts_toward_the_quota() {
+    const MB: usize = 1024 * 1024;
+    let app = app(|c| c.user_quota_bytes = MB as u64).await;
+    let (ada, _) = with_admin(&app).await;
+    let r = put_data(&app, &ada, "draft:one", 2 * MB).await;
+    assert_eq!(r.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(r.json()["error"].as_str().unwrap().contains("recovery copies"), "{}", r.json());
+    assert_eq!(put_data(&app, &ada, "draft:one", 600_000).await.status, StatusCode::NO_CONTENT);
+    // The value it replaces makes room for the new one, and a second one doesn't fit.
+    assert_eq!(put_data(&app, &ada, "draft:one", 700_000).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(put_data(&app, &ada, "draft:two", 600_000).await.status, StatusCode::INSUFFICIENT_STORAGE);
+    // A design and personal data share the limit: another draft of a full account is refused, small settings aren't.
+    let create = |id: &'static str, n: usize| call(&app, Method::POST, "/api/designs", Some(&ada), Some(Body::from(big_whittle(id, n))), false, &[]);
+    assert_eq!(create("small", 300_000).await.status, StatusCode::CREATED);
+    assert_eq!(put_data(&app, &ada, "draft:two", 100_000).await.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(put_data(&app, &ada, "prefs", 50_000).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(put_data(&app, &ada, "prefs", 100_000).await.status, StatusCode::INSUFFICIENT_STORAGE);
+
+    // A recovery copy never stands in the way of a real save; what still doesn't fit is refused and drops nothing.
+    assert_eq!(create("huge", 2 * MB).await.status, StatusCode::INSUFFICIENT_STORAGE);
+    let keys = |v: Value| v.as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert!(keys(call(&app, Method::GET, "/api/me/data", Some(&ada), None, false, &[]).await.json()).contains(&"draft:one".into()));
+    assert_eq!(create("one", 400_000).await.status, StatusCode::CREATED);
+    assert_eq!(keys(call(&app, Method::GET, "/api/me/data", Some(&ada), None, false, &[]).await.json()), ["prefs"]);
+}
+
+#[tokio::test]
+async fn the_quota_holds_for_requests_at_the_same_time() {
+    let app = app(|c| c.user_quota_bytes = 1024 * 1024).await;
+    let (ada, _) = with_admin(&app).await;
+    let (app, ada) = (&app, ada.as_str());
+    let saves = (0..6).map(|_| async move { call(app, Method::POST, "/api/designs", Some(ada), Some(Body::from(big_whittle("d", 700_000))), false, &[]).await.status });
+    let done = join_all(saves).await;
+    assert_eq!(done.iter().filter(|s| **s == StatusCode::CREATED).count(), 1, "{done:?}");
+    // The same for personal data next to it (300 KB are left).
+    let done = join_all((0..6).map(|i| async move { put_data(app, ada, &format!("draft:{i}"), 200_000).await.status })).await;
+    assert_eq!(done.iter().filter(|s| **s == StatusCode::NO_CONTENT).count(), 1, "{done:?}");
+}
+
+/// Polls all futures together, without another dependency.
+async fn join_all<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
+    let mut all: Vec<_> = futures.map(|f| (Box::pin(f), None)).collect();
+    std::future::poll_fn(move |cx| {
+        for (f, out) in all.iter_mut().filter(|(_, out)| out.is_none()) {
+            if let std::task::Poll::Ready(v) = f.as_mut().poll(cx) {
+                *out = Some(v);
+            }
+        }
+        if all.iter().all(|(_, out)| out.is_some()) {
+            std::task::Poll::Ready(all.iter_mut().map(|(_, out)| out.take().unwrap()).collect())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_design_that_cannot_be_recorded_leaves_no_files() {
+    if std::env::var("WHITTLE_TEST_DATABASE_URL").is_ok() {
+        return; // breaks the schema: only for a database of its own
+    }
+    let app = app(|_| {}).await;
+    let (ada, _) = with_admin(&app).await;
+    sqlx::query("DROP TABLE design_versions").execute(&app.state.db).await.unwrap();
+    let r = call(&app, Method::POST, "/api/designs", Some(&ada), Some(Body::from(whittle("Part"))), false, &[]).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(std::fs::read_dir(app.state.config.data.join("designs")).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn easy_passwords_are_refused_everywhere() {
+    let app = app(|_| {}).await;
+    let sign_up = |name: &'static str, p: &'static str| post_json(&app, "/api/auth/register", None, json!({ "username": name, "email": "ada@example.com", "password": p }));
+    for p in ["password", "Password123!", "12345678", "1234567890", "87654321", "aaaaaaaa", "qwertyuiop", "whittle2026", "iloveyou"] {
+        let r = sign_up("ada", p).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{p}");
+        assert!(r.json()["error"].as_str().unwrap().contains("easy to guess"), "{p}");
+    }
+    assert!(sign_up("Ada.Lovelace", "ada.lovelace").await.json()["error"].as_str().unwrap().contains("username"));
+    let (ada, id) = with_admin(&app).await;
+    let change = |p: &str| post_json(&app, "/api/auth/password", Some(&ada), json!({ "current": "correct horse", "newPassword": p }));
+    assert_eq!(change("letmein123").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(patch_json(&app, &format!("/api/admin/users/{id}"), &ada, json!({ "password": "password1" })).await.status, StatusCode::BAD_REQUEST);
+    // A refused password doesn't use up the reset link.
+    let link = whittle_server::auth::reset_link(&app.state, "http://x", &id).await.unwrap();
+    let token = link.split("reset=").nth(1).unwrap();
+    let reset = |p: &str| post_json(&app, "/api/auth/reset", None, json!({ "token": token, "newPassword": p }));
+    assert_eq!(reset("password").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reset("password reset by letter").await.status, StatusCode::OK, "only the bare word is refused");
+}
+
+#[tokio::test]
+async fn a_refused_profile_change_saves_nothing() {
+    let app = app(|_| {}).await;
+    let (ada, _) = with_admin(&app).await;
+    let before = call(&app, Method::GET, "/api/auth/me", Some(&ada), None, false, &[]).await.json();
+    for (body, status) in [
+        (json!({ "displayName": "Changed", "email": "nope" }), StatusCode::BAD_REQUEST),
+        (json!({ "displayName": "Changed", "email": "new@example.com", "currentPassword": "wrong" }), StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(patch_json(&app, "/api/auth/me", &ada, body).await.status, status);
+        assert_eq!(call(&app, Method::GET, "/api/auth/me", Some(&ada), None, false, &[]).await.json(), before);
+    }
+}
+
+const AI: &str = r#"{"providers":[{"key":"sk-secret"}]}"#;
+
+async fn save_secrets(app: &App, ada: &str) {
+    assert_eq!(call(app, Method::PUT, "/api/me/data/ai", Some(ada), Some(Body::from(AI)), true, &[]).await.status, StatusCode::NO_CONTENT);
+    let smtp = json!({ "smtp": { "host": "mail.example.com", "port": 25, "security": "none", "password": "smtp-secret", "fromAddress": "cad@example.com" } });
+    assert_eq!(call(app, Method::PUT, "/api/admin/settings", Some(ada), Some(Body::from(smtp.to_string())), true, &[]).await.status, StatusCode::OK);
+}
+
+/// Everything in the database that could hold a secret, as stored.
+async fn stored(app: &App) -> String {
+    let data: Vec<String> = sqlx::query_scalar("SELECT value FROM user_data").fetch_all(&app.state.db).await.unwrap();
+    let settings: Vec<String> = sqlx::query_scalar("SELECT value FROM settings").fetch_all(&app.state.db).await.unwrap();
+    data.join("\n") + &settings.join("\n")
+}
+
+async fn reopen(cfg: Config, dir: std::path::PathBuf) -> App {
+    let state = build_state(cfg).await.unwrap();
+    App { router: router(state.clone()), state, _dir: TempDir(dir) }
+}
+
+#[tokio::test]
+async fn secrets_are_encrypted_and_older_plain_text_is_upgraded() {
+    let app = app(|_| {}).await;
+    let (ada, id) = with_admin(&app).await;
+    save_secrets(&app, &ada).await;
+    let raw = stored(&app).await;
+    assert!(!raw.contains("sk-secret") && !raw.contains("smtp-secret"), "{raw}");
+    assert_eq!(call(&app, Method::GET, "/api/me/data/ai", Some(&ada), None, false, &[]).await.json()["providers"][0]["key"], "sk-secret");
+
+    // What an older version stored is still read, and encrypted at the next start.
+    sqlx::query("UPDATE user_data SET value = $1 WHERE user_id = $2").bind(AI).bind(&id).execute(&app.state.db).await.unwrap();
+    whittle_server::db::set_setting(&app.state.db, "server", r#"{"smtp":{"host":"h","password":"smtp-secret","fromAddress":"a@b.c"}}"#).await.unwrap();
+    assert_eq!(call(&app, Method::GET, "/api/me/data/ai", Some(&ada), None, false, &[]).await.json()["providers"][0]["key"], "sk-secret");
+    let again = reopen(app.state.config.clone(), app.state.config.data.join("unused")).await;
+    let raw = stored(&again).await;
+    assert!(!raw.contains("sk-secret") && !raw.contains("smtp-secret"), "{raw}");
+    assert_eq!(again.state.settings.read().await.smtp.password, "smtp-secret");
+    assert_eq!(call(&again, Method::GET, "/api/me/data/ai", Some(&ada), None, false, &[]).await.json()["providers"][0]["key"], "sk-secret");
+}
+
+#[tokio::test]
+async fn a_backup_holds_no_usable_secrets_without_the_key() {
+    let app = app(|_| {}).await;
+    let (ada, id) = with_admin(&app).await;
+    save_secrets(&app, &ada).await;
+    // Plain text left by an older version is encrypted on its way out too.
+    sqlx::query("UPDATE user_data SET value = $1 WHERE user_id = $2").bind(AI).bind(&id).execute(&app.state.db).await.unwrap();
+    let file = app.state.config.data.join("backup.zip");
+    let msg = whittle_server::tools::backup(&app.state.config, &file).await.unwrap();
+    assert!(msg.contains("key is not included"), "{msg}");
+    let key = std::fs::read_to_string(app.state.config.data.join("secret.key")).unwrap();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
+    for i in 0..zip.len() {
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut zip.by_index(i).unwrap(), &mut text).unwrap();
+        let text = String::from_utf8_lossy(&text);
+        assert!(!text.contains("sk-secret") && !text.contains("smtp-secret") && !text.contains(key.trim()));
+    }
+
+    let restore = |secret_key: Option<String>| {
+        let file = file.clone();
+        async move {
+            let dir = std::env::temp_dir().join(format!("whittle-restore-{}", whittle_server::random_token(6)));
+            let mut cfg = Config::for_data_dir(dir.clone(), None);
+            cfg.secret_key = secret_key;
+            let msg = whittle_server::tools::restore(&cfg, &file, false).await.unwrap();
+            let app = reopen(cfg, dir).await;
+            let me = session(&post_json(&app, "/api/auth/login", None, json!({ "username": "ada", "password": "correct horse" })).await);
+            let ai = call(&app, Method::GET, "/api/me/data/ai", Some(&me), None, false, &[]).await;
+            assert_eq!(ai.status, StatusCode::OK);
+            let password = app.state.settings.read().await.smtp.password.clone();
+            (msg, ai.json(), password, me, app)
+        }
+    };
+    // Another machine given the key reads everything.
+    let (msg, ai, password, ..) = restore(Some(key)).await;
+    assert!(!msg.contains("WHITTLE_SECRET_KEY"), "{msg}");
+    assert_eq!((ai["providers"][0]["key"].as_str(), password.as_str()), (Some("sk-secret"), "smtp-secret"));
+    // Without it the rest works, the secrets read as not set, and they can be entered again.
+    let (msg, ai, password, me, other) = restore(None).await;
+    assert!(msg.contains("2 saved secret(s)") && msg.contains("WHITTLE_SECRET_KEY"), "{msg}");
+    assert!(ai.is_null() && password.is_empty());
+    let (report, _) = whittle_server::tools::doctor(&other.state.config).await;
+    assert!(report.contains("info 2 saved secret(s)"), "{report}");
+    save_secrets(&other, &me).await;
+    assert_eq!(call(&other, Method::GET, "/api/me/data/ai", Some(&me), None, false, &[]).await.json()["providers"][0]["key"], "sk-secret");
+    // A backup never carries over the login sessions, and `doctor` is content again.
+    let (report, _) = whittle_server::tools::doctor(&other.state.config).await;
+    assert!(report.contains("ok   secret key from"), "{report}");
+}

@@ -32,7 +32,7 @@ pub struct Config {
     pub max_upload_bytes: usize,
     /// Versions kept per design (oldest are pruned).
     pub max_versions: i64,
-    /// Disk space each account's designs may use, all kept versions included (WHITTLE_USER_QUOTA_MB; 0 = no limit).
+    /// Disk space each account may use: designs with all kept versions, and personal data (WHITTLE_USER_QUOTA_MB; 0 = no limit).
     pub user_quota_bytes: u64,
     pub session_days: i64,
     /// Email defaults (WHITTLE_SMTP_*); administrators can change them in the app.
@@ -44,6 +44,8 @@ pub struct Config {
     /// If set, the very first account (the administrator) must present it when registering (WHITTLE_SETUP_TOKEN).
     /// When unset on a server with no accounts, `whittle-server` makes one up at start-up and logs it.
     pub setup_token: Option<String>,
+    /// Encrypts AI keys and the mail password in the database (WHITTLE_SECRET_KEY). Unset: a key file in `data`.
+    pub secret_key: Option<String>,
 }
 
 /// `sqlite:<path>` is the one URL form that works for relative, Unix and Windows paths (spaces included).
@@ -119,6 +121,10 @@ impl Config {
             None
         };
 
+        let secret_key = env("WHITTLE_SECRET_KEY");
+        if secret_key.as_ref().is_some_and(|k| k.len() < 16) {
+            return Err("WHITTLE_SECRET_KEY: use at least 16 characters (for example from: openssl rand -base64 32)".into());
+        }
         let secure_default = public_url.as_deref().is_some_and(|u| u.starts_with("https://"));
         Ok(Config {
             bind,
@@ -140,6 +146,7 @@ impl Config {
             trust_proxy: env_bool("WHITTLE_TRUST_PROXY", false)?,
             // "off": no token, and none is generated at start-up (see `serve`).
             setup_token: env("WHITTLE_SETUP_TOKEN").filter(|v| !v.eq_ignore_ascii_case("off")),
+            secret_key,
         })
     }
 
@@ -165,6 +172,7 @@ impl Config {
             ai: true,
             trust_proxy: false,
             setup_token: None,
+            secret_key: None,
         }
     }
 }

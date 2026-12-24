@@ -15,7 +15,7 @@ use axum::{
 use serde::Serialize;
 use sqlx::Row;
 
-use crate::{auth::CurrentUser, db::now_ms, random_token, ApiError, ApiResult, Shared};
+use crate::{auth::CurrentUser, db::now_ms, quota, random_token, ApiError, ApiResult, Shared};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +50,8 @@ pub struct Saved {
 const MAX_DOCUMENT_BYTES: u64 = 256 * 1024 * 1024;
 
 struct Parsed {
+    /// The document's own id, which names its crash-recovery copy.
+    doc_id: Option<String>,
     name: String,
     thumbnail: Option<Vec<u8>>,
 }
@@ -64,6 +66,8 @@ fn parse_whittle(bytes: &[u8]) -> Result<Parsed, String> {
     #[derive(serde::Deserialize)]
     struct Head {
         name: Option<String>,
+        #[serde(default)]
+        id: serde_json::Value,
     }
     let doc: Head = {
         let mut f = zip.by_name("document.json").map_err(|_| "The design file has no document.json".to_string())?;
@@ -86,7 +90,7 @@ fn parse_whittle(bytes: &[u8]) -> Result<Parsed, String> {
         }
         _ => None,
     };
-    Ok(Parsed { name: if name.trim().is_empty() { "Untitled".into() } else { name }, thumbnail })
+    Ok(Parsed { doc_id: doc.id.as_str().map(str::to_owned), name: if name.trim().is_empty() { "Untitled".into() } else { name }, thumbnail })
 }
 
 /// A big upload expands to a lot of memory while it is checked, so only a couple are checked at the same time.
@@ -172,38 +176,11 @@ pub async fn list(State(s): State<Shared>, CurrentUser(u): CurrentUser) -> ApiRe
     Ok(Json(out))
 }
 
-/// Refuse a save that would take an account's designs over its storage limit (audit S-3).
-/// `freed` is what the save lets go of: the oldest version, when the design already keeps the most allowed.
-async fn check_quota(s: &Shared, owner: &str, adding: u64, freed: u64) -> ApiResult<()> {
-    let quota = s.config.user_quota_bytes;
-    if quota == 0 {
-        return Ok(());
-    }
-    let used: i64 = sqlx::query_scalar(
-        "SELECT CAST(COALESCE(SUM(v.size), 0) AS BIGINT) FROM design_versions v JOIN designs d ON d.id = v.design_id WHERE d.owner_id = $1",
-    )
-    .bind(owner)
-    .fetch_one(&s.db)
-    .await?;
-    if (used.max(0) as u64).saturating_sub(freed) + adding > quota {
-        let mb = |b: u64| (b as f64 / 1048576.0).ceil() as u64;
-        return Err(ApiError::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            format!(
-                "Your designs are using {} MB of the {} MB this server allows per account. Delete designs you no longer need, then save again.",
-                mb(used.max(0) as u64),
-                mb(quota)
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// The quota check for a new version of design `id`. At the version limit the oldest version is pruned after
+/// The storage check for a new version of design `id`. At the version limit the oldest version is pruned after
 /// the save, so it doesn't count.
-async fn check_save_quota(s: &Shared, owner: &str, id: &str, adding: u64) -> ApiResult<()> {
+async fn check_save_quota(s: &Shared, owner: &str, id: &str, adding: u64, parsed: &Parsed) -> ApiResult<Vec<String>> {
     if s.config.user_quota_bytes == 0 {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM design_versions WHERE design_id = $1").bind(id).fetch_one(&s.db).await?;
     let oldest: Option<i64> = sqlx::query_scalar("SELECT size FROM design_versions WHERE design_id = $1 ORDER BY version ASC LIMIT 1")
@@ -211,25 +188,46 @@ async fn check_save_quota(s: &Shared, owner: &str, id: &str, adding: u64) -> Api
         .fetch_optional(&s.db)
         .await?;
     let freed = if kept >= s.config.max_versions { oldest.unwrap_or(0).max(0) as u64 } else { 0 };
-    check_quota(s, owner, adding, freed).await
+    quota::check_design(s, owner, parsed.doc_id.as_deref(), adding, freed).await
+}
+
+/// Delete the recovery copies that made way for a save (see `quota::check_design`).
+async fn drop_drafts(s: &Shared, owner: &str, keys: &[String]) -> ApiResult<()> {
+    for key in keys {
+        sqlx::query("DELETE FROM user_data WHERE user_id = $1 AND key = $2").bind(owner).bind(key).execute(&s.db).await?;
+        tracing::info!("account {owner} is at its storage limit: dropped a recovery copy to make room for a saved design");
+    }
+    Ok(())
 }
 
 pub async fn create(State(s): State<Shared>, CurrentUser(u): CurrentUser, body: Bytes) -> ApiResult<(StatusCode, Json<Saved>)> {
     let (bytes, parsed) = parse_upload(body).await?;
-    check_quota(&s, &u.id, bytes.len() as u64, 0).await?;
+    let _quota = s.quota_locks.lock(&u.id).await;
+    let drafts = quota::check_design(&s, &u.id, parsed.doc_id.as_deref(), bytes.len() as u64, 0).await?;
     let id = random_token(12);
-    tokio::fs::create_dir_all(dir(&s, &id)).await?;
-    write_atomic(&version_path(&s, &id, 1), &bytes).await?;
+    if let Err(e) = store_new(&s, &u.id, &id, &bytes, &parsed).await {
+        // A failed save leaves nothing behind on disk.
+        let _ = tokio::fs::remove_dir_all(dir(&s, &id)).await;
+        return Err(e);
+    }
+    drop_drafts(&s, &u.id, &drafts).await?;
+    Ok((StatusCode::CREATED, Json(Saved { id, version: 1, name: parsed.name })))
+}
+
+/// Write a new design's files, then record it.
+async fn store_new(s: &Shared, owner: &str, id: &str, bytes: &[u8], parsed: &Parsed) -> ApiResult<()> {
+    tokio::fs::create_dir_all(dir(s, id)).await?;
+    write_atomic(&version_path(s, id, 1), bytes).await?;
     if let Some(t) = &parsed.thumbnail {
-        write_atomic(&dir(&s, &id).join("thumb.png"), t).await?;
+        write_atomic(&dir(s, id).join("thumb.png"), t).await?;
     }
     let now = now_ms();
     let mut tx = s.db.begin().await?;
     sqlx::query(
         "INSERT INTO designs (id, owner_id, name, size, head, has_thumbnail, created_at, updated_at) VALUES ($1, $2, $3, $4, 1, $5, $6, $6)",
     )
-    .bind(&id)
-    .bind(&u.id)
+    .bind(id)
+    .bind(owner)
     .bind(&parsed.name)
     .bind(bytes.len() as i64)
     .bind(parsed.thumbnail.is_some() as i64)
@@ -237,14 +235,14 @@ pub async fn create(State(s): State<Shared>, CurrentUser(u): CurrentUser, body: 
     .execute(&mut *tx)
     .await?;
     sqlx::query("INSERT INTO design_versions (design_id, version, size, created_at, author_id) VALUES ($1, 1, $2, $3, $4)")
-        .bind(&id)
+        .bind(id)
         .bind(bytes.len() as i64)
         .bind(now)
-        .bind(&u.id)
+        .bind(owner)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(Saved { id, version: 1, name: parsed.name })))
+    Ok(())
 }
 
 pub async fn download(State(s): State<Shared>, CurrentUser(u): CurrentUser, Path(id): Path<String>) -> ApiResult<Response> {
@@ -341,14 +339,18 @@ async fn prune(s: &Shared, id: &str) -> ApiResult<()> {
 }
 
 pub async fn save(State(s): State<Shared>, CurrentUser(u): CurrentUser, Path(id): Path<String>, headers: HeaderMap, body: Bytes) -> ApiResult<Json<Saved>> {
-    let head = owned_head(&s, &u.id, &id).await?;
+    owned_head(&s, &u.id, &id).await?;
     let expected = match headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) {
         Some(v) => Some(v.trim().trim_matches('"').parse::<i64>().map_err(|_| ApiError::bad_request("Bad If-Match header"))?),
         None => None,
     };
     let (bytes, parsed) = parse_upload(body).await?;
-    check_save_quota(&s, &u.id, &id, bytes.len() as u64).await?;
+    let _quota = s.quota_locks.lock(&u.id).await;
+    // Read once the lock is held: another save of this account may have moved it.
+    let head = owned_head(&s, &u.id, &id).await?;
+    let drafts = check_save_quota(&s, &u.id, &id, bytes.len() as u64, &parsed).await?;
     let version = add_version(&s, &u.id, &id, head, expected, &bytes, &parsed).await?;
+    drop_drafts(&s, &u.id, &drafts).await?;
     Ok(Json(Saved { id, version, name: parsed.name }))
 }
 
@@ -421,11 +423,14 @@ pub async fn download_version(State(s): State<Shared>, CurrentUser(u): CurrentUs
 
 /// Make an old version the newest one (history is kept: this adds a version).
 pub async fn restore(State(s): State<Shared>, CurrentUser(u): CurrentUser, Path((id, v)): Path<(String, i64)>) -> ApiResult<Json<Saved>> {
-    let head = owned_head(&s, &u.id, &id).await?;
+    owned_head(&s, &u.id, &id).await?;
     version_exists(&s, &id, v).await?;
     let bytes = tokio::fs::read(version_path(&s, &id, v)).await?;
     let (bytes, parsed) = parse_upload(Bytes::from(bytes)).await?;
-    check_save_quota(&s, &u.id, &id, bytes.len() as u64).await?;
+    let _quota = s.quota_locks.lock(&u.id).await;
+    let head = owned_head(&s, &u.id, &id).await?;
+    let drafts = check_save_quota(&s, &u.id, &id, bytes.len() as u64, &parsed).await?;
     let version = add_version(&s, &u.id, &id, head, None, &bytes, &parsed).await?;
+    drop_drafts(&s, &u.id, &drafts).await?;
     Ok(Json(Saved { id, version, name: parsed.name }))
 }

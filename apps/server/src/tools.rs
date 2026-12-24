@@ -4,7 +4,8 @@
 //! A backup is one ZIP: `whittle-backup.json` (what and when), each table as
 //! JSON lines in `db/`, and every design file in `designs/`. The table dump is
 //! database-neutral, so a backup made on SQLite restores into PostgreSQL and
-//! the other way round.
+//! the other way round. AI keys and the mail password are in it only encrypted, and the key is not: whoever
+//! finds a backup can't use them, and restoring them on another machine needs the key too.
 
 use std::{
     fs::File,
@@ -15,7 +16,7 @@ use std::{
 use serde_json::{json, Value};
 use sqlx::Row;
 
-use crate::{db, Config};
+use crate::{db, secrets::Secrets, Config};
 
 #[derive(Clone, Copy)]
 enum Ty {
@@ -136,7 +137,22 @@ fn create_private(path: &Path) -> std::io::Result<File> {
 /// Write a complete backup to `file`. Safe while the server runs (SQLite WAL / PostgreSQL MVCC).
 pub async fn backup(config: &Config, file: &Path) -> Result<String, String> {
     let pool = db::connect(&config.database_url).await.map_err(|e| format!("cannot open the database: {e}"))?;
-    let data = dump(&pool).await?;
+    let mut data = dump(&pool).await?;
+    // Values an older version left as plain text are encrypted on their way into the backup.
+    let secrets = Secrets::open(config)?;
+    for (table, rows) in &mut data {
+        for r in rows {
+            let (key, value) = match table.as_str() {
+                "settings" => (0, 1),
+                "user_data" => (1, 2),
+                _ => continue,
+            };
+            let (k, v) = (r[key].as_str().unwrap_or_default(), r[value].as_str().unwrap_or_default());
+            if let Some(sealed) = if table == "settings" { secrets.sealed_setting(k, v) } else { secrets.sealed_user_data(k, v) } {
+                r[value] = json!(sealed);
+            }
+        }
+    }
     let mut files = Vec::new();
     let designs = config.data.join("designs");
     walk(&designs, &mut files).map_err(|e| e.to_string())?;
@@ -174,7 +190,12 @@ pub async fn backup(config: &Config, file: &Path) -> Result<String, String> {
     zip.finish().map_err(|e| e.to_string())?;
     let users = data.iter().find(|(t, _)| t == "users").map(|(_, r)| r.len()).unwrap_or(0);
     let designs_n = data.iter().find(|(t, _)| t == "designs").map(|(_, r)| r.len()).unwrap_or(0);
-    Ok(format!("backed up {users} accounts, {designs_n} designs and {} files to {}", files.len(), file.display()))
+    Ok(format!(
+        "backed up {users} accounts, {designs_n} designs and {} files to {}.\nAI keys and the mail password in it are encrypted; the key is not included. Keep {} separately to restore them on another machine.",
+        files.len(),
+        file.display(),
+        if config.secret_key.is_some() { "WHITTLE_SECRET_KEY".to_owned() } else { config.data.join(crate::secrets::KEY_FILE).display().to_string() }
+    ))
 }
 
 /// Restore a backup into the configured database and data directory.
@@ -210,6 +231,10 @@ pub async fn restore(config: &Config, file: &Path, force: bool) -> Result<String
         return Err(format!("the database already has {existing} account(s). Restore into an empty server, or add --force to replace everything."));
     }
     load(&pool, &data, true).await?;
+    let secrets = Secrets::open(config)?;
+    // A backup from an older version holds plain text.
+    secrets.seal_existing(&pool).await.map_err(|e| e.to_string())?;
+    let unreadable = secrets.unreadable(&pool).await.map_err(|e| e.to_string())?;
     // Then the design files.
     let designs = config.data.join("designs");
     if force && designs.exists() {
@@ -231,7 +256,11 @@ pub async fn restore(config: &Config, file: &Path, force: bool) -> Result<String
         n += 1;
     }
     let users = data.iter().find(|(t, _)| t == "users").map(|(_, r)| r.len()).unwrap_or(0);
-    Ok(format!("restored {users} accounts and {n} design files. Everyone signs in again."))
+    let mut msg = format!("restored {users} accounts and {n} design files. Everyone signs in again.");
+    if unreadable > 0 {
+        msg += &format!("\n{unreadable} saved secret(s) (AI settings, mail password) were encrypted with another server's key. Set WHITTLE_SECRET_KEY to that key (the contents of its {}), or enter them again.", crate::secrets::KEY_FILE);
+    }
+    Ok(msg)
 }
 
 /// Copy everything from the configured database into another one (designs on disk stay put).
@@ -270,7 +299,20 @@ pub async fn doctor(config: &Config) -> (String, bool) {
         Ok(pool) => {
             let users = db::user_count(&pool).await.unwrap_or(-1);
             check(Some(true), format!("database ({}) opens and is up to date; {users} account(s)", if config.database_url.starts_with("postgres") { "PostgreSQL" } else { "SQLite" }));
-            match crate::settings::ServerSettings::load(&pool, config).await {
+            let secrets = match Secrets::open(config) {
+                Ok(s) => s,
+                Err(e) => {
+                    check(Some(false), e);
+                    return (lines.join("\n"), false);
+                }
+            };
+            let from = if config.secret_key.is_some() { "WHITTLE_SECRET_KEY".to_owned() } else { config.data.join(crate::secrets::KEY_FILE).display().to_string() };
+            match secrets.unreadable(&pool).await {
+                Ok(0) => check(Some(true), format!("secret key from {from}")),
+                Ok(n) => check(None, format!("{n} saved secret(s) (AI settings, mail password) were encrypted with another key than {from}: set the original key, or enter them again")),
+                Err(e) => check(Some(false), format!("saved secrets: {e}")),
+            }
+            match crate::settings::ServerSettings::load(&pool, config, &secrets).await {
                 Ok(s) if s.smtp.configured() => check(Some(true), format!("email via {}:{} ({:?})", s.smtp.host, s.smtp.port, s.smtp.security)),
                 Ok(_) => check(None, "email isn't set up (password reset and notifications are off)".into()),
                 Err(e) => check(Some(false), format!("settings: {e}")),

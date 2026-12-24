@@ -55,12 +55,34 @@ async fn verify_password(password: String, hash: String) -> bool {
     .unwrap_or(false)
 }
 
-pub fn check_password_rules(p: &str) -> Result<(), String> {
+/// Passwords of 8 characters or more that head every list of leaked ones and that `COMMON_WORDS` doesn't cover.
+const COMMON_PASSWORDS: &[&str] = &[
+    "1q2w3e4r", "1q2w3e4r5t", "1qaz2wsx", "q1w2e3r4", "zaq12wsx", "qazwsxedc", "asdfghjk", "asdfghjkl", "zxcvbnm1", "qwertyui", "qwertyuiop", "abcd1234",
+    "abc12345", "a1b2c3d4", "aa123456", "123qweasd", "123abc123", "11223344", "12341234", "12344321", "123123123", "987654321", "87654321", "147258369",
+    "123456789a", "correcthorsebatterystaple", "iloveyou", "trustno1", "baseball", "football", "basketball", "superman", "spiderman", "sunshine", "princess",
+    "starwars", "computer", "internet", "whatever", "michelle", "jennifer", "charlie1", "jordan23", "liverpool", "pokemon1",
+];
+/// Words that stay easy to guess with digits or signs added ("Password123!", "admin2026").
+const COMMON_WORDS: &[&str] = &["password", "passw0rd", "p@ssword", "p@ssw0rd", "qwerty", "azerty", "admin", "administrator", "welcome", "letmein", "changeme", "secret", "dragon", "monkey", "master", "login", "default", "whittle", "test", "guest", "root", "user"];
+
+/// The same rules wherever a password is set. `username` is the account it is for.
+pub fn check_password_rules(p: &str, username: &str) -> Result<(), String> {
     if p.chars().count() < 8 {
         return Err("Use at least 8 characters for the password".into());
     }
     if p.len() > 1024 {
         return Err("That password is too long".into());
+    }
+    let lower = p.trim().to_lowercase();
+    if lower == username.trim().to_lowercase() {
+        return Err("The password can't be the same as the username".into());
+    }
+    let chars: Vec<char> = lower.chars().collect();
+    // 11111111, 12345678, abcdefgh.
+    let steps = |by: i64| chars.windows(2).all(|w| w[1] as i64 - w[0] as i64 == by || (by == 1 && w == ['9', '0']));
+    let word = lower.trim_end_matches(|c: char| !c.is_alphabetic());
+    if steps(0) || steps(1) || steps(-1) || COMMON_PASSWORDS.contains(&lower.as_str()) || COMMON_WORDS.contains(&word) {
+        return Err("That password is one of the most common ones, so it is easy to guess. Choose another, such as a few unrelated words".into());
     }
     Ok(())
 }
@@ -408,7 +430,7 @@ pub async fn create_local_user(
     let username = username.trim();
     check_username(username).map_err(ApiError::bad_request)?;
     if let Some(p) = password {
-        check_password_rules(p).map_err(ApiError::bad_request)?;
+        check_password_rules(p, username).map_err(ApiError::bad_request)?;
     }
     if db::user_by(&s.db, "username", username).await?.is_some() {
         return Err(ApiError::new(StatusCode::CONFLICT, "That username is taken"));
@@ -439,29 +461,38 @@ pub async fn update_me(State(s): State<Shared>, headers: HeaderMap, CurrentUser(
     if s.config.auth_none {
         return Err(ApiError::bad_request("This server has no accounts"));
     }
-    if let Some(name) = b.display_name.as_deref().map(str::trim) {
-        if name.is_empty() || name.chars().count() > 100 {
-            return Err(ApiError::bad_request("Use a name of 1 to 100 characters"));
-        }
-        sqlx::query("UPDATE users SET display_name = $1 WHERE id = $2").bind(name).bind(&u.id).execute(&s.db).await?;
+    // Everything is checked before anything is saved, so a refused email doesn't leave the new name behind.
+    let name = b.display_name.as_deref().map(str::trim);
+    if name.is_some_and(|n| n.is_empty() || n.chars().count() > 100) {
+        return Err(ApiError::bad_request("Use a name of 1 to 100 characters"));
     }
+    let mut new_email = None;
     if let Some(e) = b.email.as_deref() {
         let required = s.settings.read().await.require_email();
         let email = clean_email(&s, Some(e), Some(&u.id), required).await?;
         // Only a real change is recorded (audit W-12). It needs the password, because the email is where a reset
         // link goes, and the old address is told (audit S-6).
-        let changed = email.as_deref().map(str::to_lowercase) != u.email.as_deref().map(str::to_lowercase);
-        if changed {
+        if email.as_deref().map(str::to_lowercase) != u.email.as_deref().map(str::to_lowercase) {
             if let Some(hash) = u.password_hash.clone() {
                 if !verify_password(b.current_password.clone().unwrap_or_default(), hash).await {
                     return Err(ApiError::new(StatusCode::FORBIDDEN, "Enter your current password to change your email"));
                 }
             }
-            sqlx::query("UPDATE users SET email = $1 WHERE id = $2").bind(&email).bind(&u.id).execute(&s.db).await?;
-            db::audit(&s.db, Some(&u.id), "account.email", Some(&u.username), "changed their email").await;
-            let to = email.as_deref().unwrap_or("no address");
-            security_notice(&s, &headers, &u, "Your Whittle email was changed", &format!("The email address of your account was changed to {to}. If you didn't do this, contact your administrator."));
+            new_email = Some(email);
         }
+    }
+    let mut tx = s.db.begin().await?;
+    if let Some(name) = name {
+        sqlx::query("UPDATE users SET display_name = $1 WHERE id = $2").bind(name).bind(&u.id).execute(&mut *tx).await?;
+    }
+    if let Some(email) = &new_email {
+        sqlx::query("UPDATE users SET email = $1 WHERE id = $2").bind(email).bind(&u.id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    if let Some(email) = new_email {
+        db::audit(&s.db, Some(&u.id), "account.email", Some(&u.username), "changed their email").await;
+        let to = email.as_deref().unwrap_or("no address");
+        security_notice(&s, &headers, &u, "Your Whittle email was changed", &format!("The email address of your account was changed to {to}. If you didn't do this, contact your administrator."));
     }
     Ok(Json(db::user_by(&s.db, "id", &u.id).await?.ok_or_else(ApiError::not_found)?))
 }
@@ -482,7 +513,7 @@ pub async fn change_password(State(s): State<Shared>, headers: HeaderMap, Curren
             return Err(ApiError::new(StatusCode::FORBIDDEN, "The current password is wrong"));
         }
     }
-    check_password_rules(&b.new_password).map_err(ApiError::bad_request)?;
+    check_password_rules(&b.new_password, &u.username).map_err(ApiError::bad_request)?;
     let hash = hash_password(b.new_password).await?;
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(hash).bind(&u.id).execute(&s.db).await?;
     // Sign out everywhere else.
@@ -578,7 +609,6 @@ pub struct ResetBody {
 }
 
 pub async fn reset(State(s): State<Shared>, headers: HeaderMap, Json(b): Json<ResetBody>) -> ApiResult<Response> {
-    check_password_rules(&b.new_password).map_err(ApiError::bad_request)?;
     let row = sqlx::query("SELECT user_id FROM password_resets WHERE id = $1 AND expires_at > $2")
         .bind(session_id(b.token.trim()))
         .bind(now_ms())
@@ -587,6 +617,8 @@ pub async fn reset(State(s): State<Shared>, headers: HeaderMap, Json(b): Json<Re
         .ok_or_else(|| ApiError::bad_request("This reset link has expired or was already used. Ask for a new one."))?;
     let user_id: String = row.try_get("user_id")?;
     let u = db::user_by(&s.db, "id", &user_id).await?.filter(|u| !u.disabled).ok_or_else(|| ApiError::bad_request("This account is disabled"))?;
+    // A refused password leaves the link usable for another try.
+    check_password_rules(&b.new_password, &u.username).map_err(ApiError::bad_request)?;
     let hash = hash_password(b.new_password).await?;
     sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(hash).bind(&u.id).execute(&s.db).await?;
     sqlx::query("DELETE FROM password_resets WHERE user_id = $1").bind(&u.id).execute(&s.db).await?;

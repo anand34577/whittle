@@ -175,7 +175,7 @@ async fn user_command(rest: &[&str]) -> Result<(), String> {
         ["passwd", name] => {
             let u = db::user_by(&state.db, "username", name).await.map_err(|e| e.to_string())?.ok_or("no such user")?;
             let password = read_password().await?;
-            auth::check_password_rules(&password)?;
+            auth::check_password_rules(&password, &u.username)?;
             let hash = auth::hash_password(password).await.map_err(err)?;
             sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2").bind(hash).bind(&u.id).execute(&state.db).await.map_err(|e| e.to_string())?;
             sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(&u.id).execute(&state.db).await.map_err(|e| e.to_string())?;

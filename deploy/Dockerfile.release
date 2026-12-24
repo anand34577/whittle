@@ -1,6 +1,6 @@
 # Multi-arch image from prebuilt static binaries (used by the release workflow).
 # Build context layout: amd64/whittle-server, arm64/whittle-server, web/
-FROM alpine:3.20
+FROM alpine:3.25
 ARG TARGETARCH
 RUN adduser -D -H -h /data whittle && mkdir /data && chown whittle /data
 COPY ${TARGETARCH}/whittle-server /usr/local/bin/whittle-server
